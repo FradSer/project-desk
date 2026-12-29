@@ -1,0 +1,92 @@
+{
+  "features" : [
+    "refractivity"
+  ],
+  "fill" : {
+    "automatic-gradient" : "srgb:0.05098,0.06667,0.09020,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "Caustics.svg",
+          "name" : "Caustics"
+        }
+      ],
+      "name" : "Highlights",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0
+      },
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
+      }
+    },
+    {
+      "blur-material" : 0.023,
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "Lens.svg",
+          "name" : "Lens"
+        }
+      ],
+      "name" : "Liquid Glass",
+      "opacity" : 0.18,
+      "refractivity" : {
+        "depth" : 0.36,
+        "enabled" : true,
+        "strength" : 0.45
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.6
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.94
+      }
+    },
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "Columns.svg",
+          "name" : "Columns"
+        }
+      ],
+      "name" : "Work",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.35
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.1
+      }
+    },
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "Frame.svg",
+          "name" : "Frame"
+        }
+      ],
+      "name" : "Board",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.4
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.085
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}

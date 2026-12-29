@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="Shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#101b27" stop-opacity="0"/>
+      <stop offset="0.76" stop-color="#070c14" stop-opacity="0"/>
+      <stop offset="0.839" stop-color="#091321" stop-opacity="0.32"/>
+      <stop offset="0.89" stop-color="#071424" stop-opacity="0.16"/>
+      <stop offset="0.96" stop-color="#11161a" stop-opacity="0.0256"/>
+      <stop offset="1" stop-color="#0e141b" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="680" cy="679" r="242" fill="url(#Shadow)"/>
+  <defs>
+    <radialGradient id="Sky" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.128"/>
+      <stop offset="0.48" stop-color="#f3f9ff" stop-opacity="0.0656"/>
+      <stop offset="0.88" stop-color="#8cc7ff" stop-opacity="0.0280"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="680" cy="667" r="211" fill="url(#Sky)"/>
+  <defs>
+    <radialGradient id="Caustic" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#f5f9ff" stop-opacity="0"/>
+      <stop offset="0.71" stop-color="#e4f1ff" stop-opacity="0"/>
+      <stop offset="0.863" stop-color="#141922" stop-opacity="0.0440"/>
+      <stop offset="0.918" stop-color="#101620" stop-opacity="0.2530"/>
+      <stop offset="0.963" stop-color="#8c9bab" stop-opacity="0.1540"/>
+      <stop offset="0.985" stop-color="#e5f5ff" stop-opacity="0.3080"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="680" cy="667" r="211" fill="url(#Caustic)"/>
+  <defs>
+    <linearGradient id="Shine" x1="98%" y1="0%" x2="5%" y2="95%">
+      <stop offset="0" stop-color="#66727c"/>
+      <stop offset="0.118" stop-color="#eff8ff"/>
+      <stop offset="0.225" stop-color="#ffffff"/>
+      <stop offset="0.355" stop-color="#6f7784"/>
+      <stop offset="0.49" stop-color="#242932"/>
+      <stop offset="0.68" stop-color="#647182"/>
+      <stop offset="0.81" stop-color="#f5f8ff"/>
+      <stop offset="0.89" stop-color="#c3d4e8"/>
+      <stop offset="1" stop-color="#495565"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#Shine)" fill-rule="evenodd" d="M680 456A211 211 0 1 1 680 878A211 211 0 1 1 680 456Z M680 462A205 205 0 1 1 680 872A205 205 0 1 1 680 462Z"/>
+  <defs>
+    <radialGradient id="Flare" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#fffbf5" stop-opacity="0.336"/>
+      <stop offset="0.25" stop-color="#f3faff" stop-opacity="0.2320"/>
+      <stop offset="0.55" stop-color="#67b3ff" stop-opacity="0.1040"/>
+      <stop offset="1" stop-color="#479ff1" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="772" cy="495" r="35" fill="url(#Flare)"/>
+  <circle cx="570" cy="817" r="43" fill="url(#Flare)"/>
+</svg>

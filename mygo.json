@@ -1,0 +1,13 @@
+{
+  "name": "Project Desk",
+  "identifier": "app.fradser.projectdesk",
+  "slug": "project-desk",
+  "macos": {"icon": "artwork/AppIcon.icon", "minimumSystemVersion": "13.3"},
+  "version": "1.0.1",
+  "devUrl": "http://127.0.0.1:5189",
+  "devCommand": "bun run dev:web",
+  "buildCommand": "bun run build:web",
+  "bindings": "frontend/src/mygo.ts",
+  "frontendDist": "frontend/dist",
+  "out": "build"
+}
