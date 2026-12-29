@@ -305,6 +305,7 @@ export function Submit({
   danger = false,
   wide = false,
   title,
+  initialFocusRef,
   disabled = false,
 }: {
   children: ReactNode
@@ -314,11 +315,13 @@ export function Submit({
   danger?: boolean
   wide?: boolean
   title: string
+  initialFocusRef?: React.RefObject<HTMLElement | null> | 'cancel'
   disabled?: boolean
 }) {
   const [pending, setPending] = useState(false),
     [error, setError] = useState('')
   const formId = useId()
+  const cancel = useRef<HTMLButtonElement>(null)
   const errorBox = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (error) errorBox.current?.scrollIntoView({block: 'nearest'})
@@ -326,6 +329,7 @@ export function Submit({
   return (
     <Dialog
       title={title}
+      initialFocusRef={initialFocusRef === 'cancel' ? cancel : initialFocusRef}
       width={wide ? 'xlarge' : 'large'}
       onClose={() => {
         if (!pending) close()
@@ -363,7 +367,7 @@ export function Submit({
         )}
       </form>
       <Dialog.Footer className="formActions">
-        <Button type="button" onClick={close} disabled={pending}>
+        <Button ref={cancel} type="button" onClick={close} disabled={pending}>
           Cancel
         </Button>
         <Button

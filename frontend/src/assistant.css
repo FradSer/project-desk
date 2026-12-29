@@ -1,0 +1,152 @@
+/* Keep the chat outside the project layout, below the existing dialogs and cell editors. */
+.aiLauncher {
+  position: fixed;
+  inset: auto 16px 16px auto;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--desk-border);
+  border-radius: 50%;
+  background: var(--desk-overlay);
+  box-shadow: var(--shadow-floating-medium);
+}
+.aiLauncher:hover {
+  background: var(--bgColor-muted);
+}
+.aiDot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--bgColor-accent-emphasis);
+}
+.aiLauncher .aiDot {
+  position: absolute;
+  right: 1px;
+  top: 1px;
+}
+.floating.aiPanel {
+  inset: auto 16px 64px auto;
+  z-index: 10;
+  width: min(420px, calc(100vw - 32px));
+  max-height: min(600px, calc(100dvh - 84px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.aiPanel .popupHead {
+  flex: none;
+}
+.aiPanel[data-expanded='true'] {
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100dvh - 84px);
+}
+.aiTabs {
+  display: flex;
+  flex: none;
+  padding: 4px 8px;
+  gap: 4px;
+  border-bottom: 1px solid var(--borderColor-muted);
+}
+.aiTabs .choice {
+  font-size: 12px;
+  min-height: 26px;
+  padding: 3px 6px;
+}
+.aiTabs .choice[aria-pressed='true'] {
+  background: var(--bgColor-neutral-muted);
+  font-weight: 600;
+}
+.aiPanel summary {
+  cursor: pointer;
+}
+.aiPanel summary:hover {
+  color: var(--desk-ink);
+}
+.aiContext {
+  margin: 8px 14px 4px;
+  overflow: auto;
+  flex-shrink: 0;
+  max-height: 26vh;
+}
+.aiContext .caption {
+  margin: 0 0 4px;
+}
+.aiContext textarea.input {
+  font-size: 12px;
+  resize: none;
+}
+.aiTranscript,
+.aiSkills,
+.aiHistory {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px 8px;
+}
+.aiHistory {
+  padding: 8px;
+}
+.aiSkills .choice[aria-pressed='true'],
+.aiHistory .choice[aria-current='true'] {
+  background: var(--desk-hover);
+}
+.aiTranscript {
+  padding: 6px 14px 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 12px;
+}
+.aiTranscript > button {
+  justify-self: start;
+}
+.aiQuestion {
+  justify-self: end;
+  max-width: 90%;
+  padding: 6px 10px;
+  border-radius: var(--desk-radius);
+  background: var(--bgColor-neutral-muted);
+  user-select: text;
+}
+.aiReferences .choice .caption {
+  flex-shrink: 2;
+}
+.aiAnswerActions {
+  flex-wrap: wrap;
+}
+.aiChanges {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+.aiComposer {
+  flex: none;
+  margin: 8px;
+  padding: 8px;
+  background: var(--desk-bg);
+  border-radius: 8px;
+  border: 1px solid var(--desk-border);
+}
+.aiComposer:focus-within {
+  border-color: var(--desk-focus);
+}
+.aiComposer textarea {
+  display: block;
+  line-height: 20px;
+  max-height: min(120px, 22vh);
+  resize: none;
+  padding: 0 2px;
+  margin-bottom: 6px;
+}
+.aiChanged {
+  padding: 12px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  border-top: 1px solid var(--borderColor-muted);
+}

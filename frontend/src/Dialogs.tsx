@@ -1,7 +1,9 @@
 import {useRef, useState} from 'react'
 import {Button, Dialog, Label, SegmentedControl} from '@primer/react'
 import {
+  AiModelIcon,
   ArrowRightIcon,
+  CommentAiIcon,
   LinkExternalIcon,
   LockIcon,
   MarkGithubIcon,
@@ -260,7 +262,7 @@ function NewProject({kind, close}: {kind: 'newProject' | 'copy' | 'template'; cl
 }
 
 function QuickSearch({close}: {close: () => void}) {
-  const {p, openItem, setView, setPage} = useDesk()
+  const {p, openItem, setView, setPage, setModal, page, openAI} = useDesk()
   const [text, setText] = useState('')
   const [index, setIndex] = useState(0)
   const q = text.trim().toLowerCase()
@@ -269,6 +271,16 @@ function QuickSearch({close}: {close: () => void}) {
     .map((v) => {
       const Icon = LayoutIcon[v.layout]
       return {id: v.id, icon: <Icon />, text: v.name, note: 'View', run: () => setView(v.id)}
+    })
+  if (page === 'project' && (q === 'ai' || (q.startsWith('ask') && 'ask ai'.startsWith(q))))
+    commands.unshift({id: 'ask-ai', icon: <CommentAiIcon />, text: 'Ask AI', note: '⌘ J', run: openAI})
+  if (q.startsWith('ai') && 'ai settings'.startsWith(q))
+    commands.push({
+      id: 'ai-settings',
+      icon: <AiModelIcon />,
+      text: 'AI settings',
+      note: 'Account',
+      run: () => setModal({type: 'aiSettings'}),
     })
   for (const i of p.items)
     if (
@@ -346,6 +358,7 @@ function Keys({close}: {close: () => void}) {
       <div className="shortcuts">
         {Object.entries({
           'Find a view or item': '⌘ K',
+          'Toggle Ask AI': '⌘ J',
           'Filter this view': '/',
           'Open project': '⌘ O',
           'Refresh project': '⌘ R',
@@ -401,7 +414,7 @@ export function Dialogs() {
     case 'convert':
       return <ConvertDraft item={modal.item} close={close} />
     case 'update':
-      return <StatusDialog status={modal.status} close={close} />
+      return <StatusDialog status={modal.status} draft={modal.draft} close={close} />
     default:
       return null
   }

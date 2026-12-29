@@ -12,9 +12,15 @@
     "check": "go tool mygo generate && tsc --noEmit && go test ./... && bun test frontend/src"
   },
   "dependencies": {
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
+    "@earendil-works/pi-schema": "1.12.0",
+    "@mygo-plugins/fetch": "1.0.0-beta.18",
     "@primer/octicons-react": "19.44.0",
     "@primer/primitives": "11.10.1",
     "@primer/react": "38.50.0",
+    "mdast-util-from-markdown": "2.1.0",
     "mygo-runtime": "1.0.0-beta.18",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
@@ -27,6 +33,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/react-is": "^19",
+    "fake-indexeddb": "6.2.9",
     "typescript": "^6",
     "vite": "^8"
   }

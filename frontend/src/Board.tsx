@@ -3,8 +3,9 @@ import {Button, CounterLabel, IconButton} from '@primer/react'
 import {ArchiveIcon, EyeClosedIcon, EyeIcon, FilterIcon, GearIcon, PlusIcon, XIcon} from '@primer/octicons-react'
 import {changeMembership} from './actions'
 import {groupValue, moveCard, placement} from './grouping'
-import {displayValues, groupItems} from './filters'
-import {columnField, editable, pickFields, qualifier} from './project'
+import {displayValues} from './filters'
+import {editable, pickFields, qualifier} from './project'
+import {boardRows} from './viewRows'
 import {useDesk} from './desk'
 import type {Field, Item} from './model'
 import {anchorAt, Empty, Face, ItemIcon, Menu, Pill, tint} from './ui'
@@ -116,27 +117,19 @@ function Card({item: i, column, dragging}: {item: Item; column: Field; dragging:
 }
 const dragType = 'application/x-projectdesk-card'
 export function Board() {
-  const {p, items, view, patch, fieldDialog, handle, commit, add, filter, changeFilter, writing, prompt} =
+  const {p, items, view, board, patch, fieldDialog, handle, commit, add, filter, changeFilter, writing, prompt} =
     useDesk()
   const [drag, setDrag] = useState<{id: string; column: string; lane: string}>(),
     [hover, setHover] = useState('')
-  const column = columnField(p, view)
-  if (!column)
+  const moving = drag && items.find((item) => item.id === drag.id)
+  const current = moving ? boardRows(p, view, items, moving) : board
+  if (!current)
     return (
       <Empty title="Choose a single-select field to organize cards">
         {p.canUpdate && <Button onClick={() => fieldDialog()}>Add field</Button>}
       </Empty>
     )
-  const lane = p.fields.find((f) => f.name === view.group && f.id !== column.id)
-  const moving = drag && items.find((item) => item.id === drag.id)
-  function groups(field: Field) {
-    const result = groupItems(items, field.name, p.fields, true)
-    if (!result.length || (moving && editable(field, moving) && !result.some((g) => !g.name)))
-      result.push({name: '', items: []})
-    return result
-  }
-  const lanes = lane ? groups(lane) : []
-  const columns = groups(column)
+  const {column, lane, lanes, columns} = current
   const canManage = p.canUpdate && !column.isIssueField
   const canWrite = p.canUpdate && !writing
   const hidden = view.hidden || []
@@ -172,16 +165,12 @@ export function Board() {
     : undefined
   return (
     <div className={'boardArea' + (lane ? ' hasLanes' : '')} style={layout}>
-      {columns.map(({name, items: members}, colIndex) => {
+      {columns.map(({name, members, laneRows, hidden: isHidden}, colIndex) => {
         const choice = column.options?.find((o) => o.name === name)
         const value = groupValue(column, name)
         const limit = view.limits?.[name]
         const count = sum ? members.reduce((n, i) => n + Number(i.values[sum.id] ?? 0), 0) : members.length
-        const grouped = new Map(groupItems(members, lane?.name || '', p.fields).map((g) => [g.name, g.items]))
-        const laneRows = lane
-          ? lanes.map((g) => ({name: g.name, items: grouped.get(g.name) ?? []}))
-          : [{name: '', items: members}]
-        if (hidden.includes(name))
+        if (isHidden)
           return (
             <button
               className="hiddenColumn"

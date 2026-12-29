@@ -39,6 +39,22 @@ For an existing CLI session, use `gh auth refresh -h github.com -s read:project`
 
 **Changes to a connected project's items, fields, comments and settings go to GitHub.** Save view applies the supported shared view settings. Use the local sample to experiment.
 
+## Ask AI
+
+Click the chat button in the lower-right corner or press **⌘ J**. Under **AI settings**, enter your provider's base URL (for example, `https://api.openai.com/v1`), API key and exact model ID. Use a streaming OpenAI-compatible Chat Completions endpoint. Local servers can use HTTP on loopback, such as `http://127.0.0.1:8080/v1`, and can leave the key blank. The browser sample also requires CORS. Turn off project tools for a model without function calling.
+
+1. Filter a view or select rows by number. Expand the view name in chat to preview the data sent to your provider when you ask. Large views are limited to 24,000 characters and show how many items fit.
+2. Type `/` for skills, or try “Which issues should we prioritize for the next sprint?” Press **Enter** to send or **Shift Enter** for a new line. Use **Skills** to save a reusable prompt locally for this project.
+3. In Orbit, try “Move #102 to In Progress and set its priority to Urgent.” Open **Review 2 changes** to check the target and each old and new value. **Apply locally** edits Orbit. **Apply to GitHub** rechecks the connected project and runs the approved GraphQL mutations. A batch can contain up to 20 changes to visible single-select, date, number or iteration fields and new project drafts. Multi-step writes can partially succeed.
+
+![Ask AI showing proposed status and priority changes for Orbit issue 102 before approval](docs/ask-ai.png)
+
+Minimize the chat while a reply streams, start another chat with **+**, or return through **Chat history**. Open referenced items from an answer or use **Review status update** to edit a draft before publishing. Select one issue or pull request to use **Draft comment** and **Review comment**. The comment stays in the existing editor until you post it. Read-only projects offer questions and summaries.
+
+[Pi Durable](https://pi.dev/durable) keeps chats in memory by default. Local history is opt-in and scoped to the project and viewer. Chats with different data, permissions or model settings open for reading only. Turning history off deletes saved chats on this device. Your API key stays in memory until you disconnect or quit. The app keeps its GitHub credential separate from model requests.
+
+The bundled [project management skill](skills/github-projects/SKILL.md) draws on [GitHub Projects guidance](https://github.com/github/awesome-copilot/blob/main/skills/github-issues/references/projects.md) and the PM Skills workflows for [prioritization](https://github.com/phuryn/pm-skills/blob/main/pm-product-discovery/skills/prioritize-features/SKILL.md) and [sprint planning](https://github.com/phuryn/pm-skills/blob/main/pm-execution/skills/sprint-plan/SKILL.md).
+
 ## Work with items
 
 - Open a saved view or add a table, board or roadmap from **New view**.
@@ -51,6 +67,7 @@ For an existing CLI session, use `gh auth refresh -h github.com -s read:project`
 | Shortcut | Action |
 | --- | --- |
 | ⌘ O / ⌘ K | Open a project / find an item or view |
+| ⌘ J | Open or minimize Ask AI |
 | / | Focus filter |
 | Ctrl Space | Add an item |
 | Arrow keys / Enter / F2 | Navigate the grid / open / edit |

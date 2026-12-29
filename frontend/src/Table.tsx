@@ -35,13 +35,12 @@ import {
 } from '@primer/octicons-react'
 import type {Field, Item} from './model'
 import {addToProject, updateItems} from './actions'
-import {editable, groupedHierarchy, pickFields, qualifier, writableTypes} from './project'
-import {displayValues, exportTSV, groupItems} from './filters'
+import {editable, qualifier, writableTypes} from './project'
+import {displayValues, exportTSV} from './filters'
 import {useDesk} from './desk'
 import {anchorAt, Empty, ItemIcon, Menu, type Action} from './ui'
 import {FieldCell} from './Cells'
 import {PartialWriteError} from './githubWrite'
-import {groupValue} from './grouping'
 
 export function RowActions({item: i, anchor, select}: {item: Item; anchor?: ReactNode; select?: () => void}) {
   const {p, live, view, setModal, openItem, renameItem, membership, commit, handle, add, copy, archive} = useDesk()
@@ -331,6 +330,11 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
     p,
     view,
     items,
+    table,
+    expanded,
+    collapsed,
+    toggleItem,
+    toggleGroup,
     openItem,
     renameItem,
     patch,
@@ -345,8 +349,6 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
     writing,
     copy,
   } = useDesk()
-  const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [closed, setClosed] = useState<string[]>([])
   const [over, setOver] = useState<string>()
   const [viewport, setViewport] = useState(() => window.innerWidth)
   const last = useRef<string | undefined>(undefined)
@@ -359,7 +361,8 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
-  const cols = pickFields(p, view)
+  if (!table) return null
+  const {group, rows, order, cols} = table
   const widths = cols.map((f, i) => {
     // Leave enough of the scrollable area visible even after resizing the window.
     if (!i)
@@ -372,22 +375,10 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
       (f.name === 'Repository' ? 200 : Math.max(140, Math.min(200, Math.round(viewport * 0.115))))
     )
   })
-  const group = archive ? '' : view.group || ''
-  const groupField = p.fields.find((f) => f.name === group)
-  const groups = groupItems(items, group, p.fields)
   const canDrag = !archive && p.canUpdate && !writing && !view.sort.length && !group
   const width = widths.reduce((s, v) => s + v, 42)
   const grid = widths.map((w) => w + 'px').join(' ') + ' 1fr'
   const head = cols[0]
-  const rows = groups.map((g) => ({
-    ...g,
-    initial: groupField && groupValue(groupField, g.name),
-    rows:
-      view.hierarchy !== false && !archive
-        ? groupedHierarchy(g.items, expanded)
-        : g.items.map((item) => ({item, depth: 0, expandable: false})),
-  }))
-  const order = rows.flatMap((g) => (group && closed.includes(g.name) ? [] : g.rows.map((r) => r.item.id)))
   let position = 0
   const selectedSet = new Set(selected)
   function select(id: string, shift = false) {
@@ -508,13 +499,8 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
           <div role="rowgroup" key={name}>
             {group && (
               <div className="groupHead">
-                <button
-                  className="plain inline"
-                  onClick={() =>
-                    setClosed((old) => (old.includes(name) ? old.filter((n) => n !== name) : [...old, name]))
-                  }
-                >
-                  {closed.includes(name) ? <ChevronRightIcon /> : <ChevronDownIcon />}
+                <button className="plain inline" onClick={() => toggleGroup(name)}>
+                  {collapsed.has(name) ? <ChevronRightIcon /> : <ChevronDownIcon />}
                   <strong>{name || 'No ' + group}</strong>
                   <CounterLabel>{members.length}</CounterLabel>
                 </button>
@@ -536,7 +522,7 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
                 )}
               </div>
             )}
-            {(!group || !closed.includes(name)) &&
+            {(!group || !collapsed.has(name)) &&
               rows.map(({item: i, depth, expandable}) => {
                 const index = position++,
                   checked = selectedSet.has(i.id)
@@ -594,11 +580,7 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
                             className="iconPlain"
                             aria-expanded={expanded.has(i.id)}
                             aria-label={`${expanded.has(i.id) ? 'Collapse' : 'Expand'} ${i.title}`}
-                            onClick={() => {
-                              const next = new Set(expanded)
-                              if (!next.delete(i.id)) next.add(i.id)
-                              setExpanded(next)
-                            }}
+                            onClick={() => toggleItem(i.id)}
                           >
                             {expanded.has(i.id) ? <ChevronDownIcon /> : <ChevronRightIcon />}
                           </button>
