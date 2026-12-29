@@ -1,6 +1,18 @@
 import type {Choices, Field, Item, IssueEdit, Project, View} from './model'
 import * as api from './githubWrite'
-import {aggregateChildren, changeValue, editable, localId, reposition, timestamp, toLink} from './project'
+import {
+  aggregateChildren,
+  changeValue,
+  editable,
+  keyFor,
+  localId,
+  remember,
+  reposition,
+  stored,
+  timestamp,
+  toLink,
+  type LocalView,
+} from './project'
 import {initialValues} from './filters'
 
 export type Edit = (p: Project, live: boolean) => Promise<void> | void
@@ -167,20 +179,42 @@ export function editRelationship(parentId: string, childId: string, attach: bool
   }
 }
 
-export function renameField(view: View, name: string, next?: string): View {
-  const by = (v?: string) => (v === name ? next : v)
-  return {
-    ...view,
-    fields: view.fields.map(by).filter((n): n is string => !!n),
-    sort: view.sort.flatMap((s) => {
-      const f = by(s.field)
-      return f ? [{...s, field: f}] : []
-    }),
-    group: by(view.group),
-    column: by(view.column),
-    slice: by(view.slice),
-    sum: by(view.sum),
-    start: by(view.start),
-    end: by(view.end),
+export function renameField<T extends Partial<View>>(view: T, name: string, next?: string, column = view.column): T {
+  if (name === next) return view
+  const updated = {...view}
+  if (view.fields) updated.fields = view.fields.flatMap((f) => (f !== name ? [f] : next ? [next] : []))
+  if (view.sort) updated.sort = view.sort.flatMap((s) => (s.field !== name ? [s] : next ? [{...s, field: next}] : []))
+  for (const key of ['group', 'column', 'slice', 'sum', 'start', 'end'] as const) {
+    if (view[key] !== name) continue
+    if (next) updated[key] = next
+    else delete updated[key]
   }
+  if (view.widths && Object.hasOwn(view.widths, name)) {
+    const {[name]: width, ...rest} = view.widths
+    updated.widths = next ? {...rest, [next]: width} : rest
+  }
+  if (!next && column === name) {
+    delete updated.hidden
+    delete updated.limits
+  }
+  return updated
+}
+
+// A live field edit triggers a reload. Update only the saved overrides so
+// preferences inherited from GitHub continue to follow their shared view.
+export function updateFieldViews(p: Project, live: boolean, name: string, next?: string) {
+  if (name === next) return
+  const key = keyFor(p) + ':views'
+  const overrides = live ? stored<Record<string, LocalView>>(key, {}) : {}
+  p.views = p.views.map((view) => {
+    const updated = renameField(view, name, next)
+    const local = overrides[view.id]
+    if (local) {
+      const saved = renameField(local, name, next, view.column)
+      if (!next && local.typeIndex !== undefined) saved.typeIndex = updated.fields.indexOf('Type')
+      overrides[view.id] = saved
+    }
+    return updated
+  })
+  if (Object.keys(overrides).length) remember(key, overrides)
 }

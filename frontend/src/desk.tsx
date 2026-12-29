@@ -13,7 +13,7 @@ import {
   type ViewDraft,
 } from './project'
 import {displayValues, exportTSV, filterItems, sortItems} from './filters'
-import {changeMembership, editContent, getItem, renameField, type AddContext} from './actions'
+import {changeMembership, editContent, getItem, renameField, updateFieldViews, type AddContext} from './actions'
 import {Desktop} from './mygo'
 import * as api from './githubWrite'
 import {native, useProject} from './workspace'
@@ -299,7 +299,7 @@ export function useDeskState() {
                 else delete i.values[old.id]
               }
             }
-          out.views = out.views.map((v) => renameField(v, old.name, remove ? undefined : saved.name))
+          updateFieldViews(out, remote, old.name, remove ? undefined : saved.name)
         } else out.fields.push(saved)
       },
       {forceRefresh: !!old || link},

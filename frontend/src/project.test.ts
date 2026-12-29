@@ -11,9 +11,11 @@ import {
   prepare,
   remember,
   repositoryOptions,
+  stored,
   urlFor,
+  type LocalView,
 } from './project'
-import {addToProject, changeMembership, editRelationship, updateItems} from './actions'
+import {addToProject, changeMembership, editRelationship, updateFieldViews, updateItems} from './actions'
 import * as bridge from './bridge'
 import type {Field} from './model'
 import {PartialWriteError} from './githubWrite'
@@ -30,7 +32,7 @@ test('project links keep their owner kind and a requested saved view', () => {
     expect(() => parseTarget(s)).toThrow()
 })
 
-test('Orbit starts offline and keeps the last project and repository choices separate', () => {
+function withStorage(check: () => void) {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   const values = new Map<string, string>()
   Object.defineProperty(globalThis, 'localStorage', {
@@ -38,6 +40,15 @@ test('Orbit starts offline and keeps the last project and repository choices sep
     value: {getItem: (k: string) => values.get(k), setItem: (k: string, v: string) => values.set(k, v)},
   })
   try {
+    check()
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+}
+
+test('Orbit starts offline and keeps the last project and repository choices separate', () => {
+  withStorage(() => {
     expect(readTarget()).toBeNull()
     const p = readSample()
     expect(p).toMatchObject({id: 'demo', title: 'Orbit', url: ''})
@@ -48,10 +59,82 @@ test('Orbit starts offline and keeps the last project and repository choices sep
     expect(repositoryOptions(p).defaultRepo).toEqual(p.repositories[1])
     expect(repositoryOptions({...p, id: 'other'}).defaultRepo).toEqual(p.repositories[0])
     expect(repositoryOptions({...p, viewer: {id: 'another', login: 'another'}}).defaultRepo).toEqual(p.repositories[0])
-  } finally {
-    if (original) Object.defineProperty(globalThis, 'localStorage', original)
-    else Reflect.deleteProperty(globalThis, 'localStorage')
-  }
+  })
+})
+
+test('renamed fields survive refresh without pinning shared settings to the device', () => {
+  withStorage(() => {
+    const p = sample()
+    const key = keyFor(p) + ':views'
+    const saved = () => stored<Record<string, LocalView>>(key, {})
+    const settings = {
+      all: {
+        group: 'Priority',
+        slice: 'Priority',
+        sort: [{field: 'Priority', direction: 'ASC'}],
+        widths: {Priority: 150},
+      },
+      board: {column: 'Priority', limits: {High: 2}, hidden: ['Low'], sum: 'Estimate'},
+      roadmap: {start: 'Start date', end: 'Target date'},
+    }
+    remember(key, settings)
+    const live = prepare(p, saved())
+    updateFieldViews(live, true, 'Priority', 'Importance')
+    updateFieldViews(live, true, 'Start date', 'Kickoff')
+    updateFieldViews(live, true, 'Target date', 'Deadline')
+    expect(live.views[0].fields).toContain('Importance')
+    expect(live.views[0].widths).toEqual({Importance: 150})
+    expect(saved()).toEqual({
+      all: {
+        group: 'Importance',
+        slice: 'Importance',
+        sort: [{field: 'Importance', direction: 'ASC'}],
+        widths: {Importance: 150},
+      },
+      board: {...settings.board, column: 'Importance'},
+      roadmap: {start: 'Kickoff', end: 'Deadline'},
+    })
+    const refreshed = prepare(p, saved())
+    expect(refreshed.views[0].group).toBe('Importance')
+    expect(refreshed.views[3].start).toBe('Kickoff')
+    expect(p.views[0].fields).toContain('Priority')
+  })
+})
+
+test('deleting a field retires its overrides and preserves other columns and accounts', () => {
+  withStorage(() => {
+    const p = sample()
+    p.fields = p.fields.filter((field) => field.name !== 'Type')
+    p.views[0].fields = p.views[0].fields.filter((name) => name !== 'Type')
+    p.views[1].column = 'Priority'
+    const key = keyFor(p) + ':views'
+    const other = keyFor({...p, viewer: {id: 'other', login: 'other'}}) + ':views'
+    const settings = {
+      all: {
+        group: 'Priority',
+        sort: [
+          {field: 'Priority', direction: 'ASC'},
+          {field: 'Title', direction: 'DESC'},
+        ],
+        widths: {Priority: 155, Title: 425},
+        typeIndex: 6,
+      },
+      board: {limits: {High: 2}, hidden: ['Low'], hierarchy: true},
+    }
+    remember(key, settings)
+    remember(other, settings)
+    const live = prepare(p, stored(key, {}))
+    updateFieldViews(live, true, 'Priority')
+    expect(live.views[0].fields).not.toContain('Priority')
+    expect(live.views[1].limits).toBeUndefined()
+    expect(stored(key, {})).toEqual({
+      all: {sort: [{field: 'Title', direction: 'DESC'}], widths: {Title: 425}, typeIndex: 5},
+      board: {hierarchy: true},
+    })
+    expect(stored(other, {})).toEqual(settings)
+    updateFieldViews(p, false, 'Title', 'Example')
+    expect(stored<Record<string, LocalView>>(key, {}).all.widths).toEqual({Title: 425})
+  })
 })
 
 test('a missing Type field is available without overriding shared columns or local preferences', () => {
