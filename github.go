@@ -16,9 +16,11 @@ import (
 )
 
 type Desktop struct {
-	mu        sync.RWMutex
-	session   string
-	transport http.RoundTripper
+	mu         sync.RWMutex
+	session    string
+	aiEndpoint string
+	aiKey      string
+	transport  http.RoundTripper
 }
 
 // UseToken changes only the in-memory credential. An empty string restores
