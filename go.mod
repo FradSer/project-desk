@@ -8,7 +8,7 @@ require github.com/egoist/mygo v1.0.0-beta.18
 
 require (
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect
-	github.com/cloudflare/circl v1.6.2 // indirect
+	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/ebitengine/purego v0.11.1 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
