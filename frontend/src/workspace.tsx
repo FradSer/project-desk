@@ -36,6 +36,7 @@ export function useSession() {
   const [auto, setAuto] = useState(() => stored('desk:auto', true))
   const seq = useRef(0),
     lock = useRef(false),
+    connection = useRef<{changingToken: boolean} | null>(null),
     refreshing = useRef<number | undefined>(undefined)
   const [opening, setOpening] = useState(0)
   const current = useRef(p)
@@ -51,8 +52,11 @@ export function useSession() {
   }, [notice])
 
   async function connect(target: Target & {viewNumber?: number}, sessionToken?: string) {
+    if (connection.current) return false
     if (lock.current) throw Error('Wait for the current edit to finish.')
-    if (!native) throw Error('Open Project Desk on your desktop to connect to GitHub.')
+    if (!isMyGo()) throw Error('Open Project Desk on your desktop to connect to GitHub.')
+    const attempt = {changingToken: sessionToken !== undefined}
+    connection.current = attempt
     const ticket = ++seq.current
     setConnecting(true)
     setConnectError('')
@@ -60,6 +64,8 @@ export function useSession() {
     setLoading(false)
     try {
       if (sessionToken !== undefined) await Desktop.useToken(sessionToken)
+      attempt.changingToken = false
+      if (ticket !== seq.current) return false
       const next = normalize(await loadProject(target))
       if (ticket !== seq.current) return false
       const view = next.views.find((v) => v.number === target.viewNumber)
@@ -76,14 +82,21 @@ export function useSession() {
       }
       return false
     } finally {
-      if (ticket === seq.current) setConnecting(false)
+      if (connection.current === attempt) {
+        connection.current = null
+        setConnecting(false)
+      }
     }
   }
   function showSample(reset = false) {
     if (lock.current) return
     ++seq.current
     setLoading(false)
-    setConnecting(false)
+    // A pending read can be discarded. A credential switch must finish before another one begins.
+    if (!connection.current?.changingToken) {
+      connection.current = null
+      setConnecting(false)
+    }
     setConnectError('')
     setError('')
     if (reset) {
@@ -100,7 +113,7 @@ export function useSession() {
 
   async function refresh(silent = false) {
     const old = current.current
-    if (!old || old.id === 'demo' || lock.current || refreshing.current === seq.current) return
+    if (!old || old.id === 'demo' || lock.current || connection.current || refreshing.current === seq.current) return
     const ticket = ++seq.current
     refreshing.current = ticket
     setLoading(true)
@@ -129,7 +142,7 @@ export function useSession() {
   }, [live, auto, connecting, p?.id])
   async function commit(edit: Edit, options: {local?: boolean; forceRefresh?: boolean; deleted?: boolean} = {}) {
     const old = current.current
-    if (lock.current || connecting || !old) throw Error('Wait for the current operation to finish.')
+    if (lock.current || connection.current || !old) throw Error('Wait for the current operation to finish.')
     const remote = old.id !== 'demo'
     if (remote && !old.canUpdate && !options.local) throw Error('This project is read-only.')
     lock.current = true

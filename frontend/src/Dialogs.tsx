@@ -40,6 +40,7 @@ function Connection({close}: {close: () => void}) {
   const [auth, setAuth] = useState(false)
   const token = useRef<HTMLInputElement>(null)
   async function go(target?: Target, reset = false) {
+    if (connecting) return
     try {
       setError('')
       const t = target || parseTarget(path, user)
@@ -109,7 +110,7 @@ function Connection({close}: {close: () => void}) {
                   List projects
                 </Button>
                 <span className="grow" />
-                <Button type="submit" variant="primary" loading={connecting}>
+                <Button type="submit" variant="primary" loading={connecting} disabled={connecting}>
                   Open project
                 </Button>
               </div>
@@ -149,10 +150,10 @@ function Connection({close}: {close: () => void}) {
                   placeholder="Session token"
                 />
                 <div className="formActions">
-                  <Button size="small" onClick={() => go(undefined, true)}>
+                  <Button size="small" disabled={connecting} onClick={() => go(undefined, true)}>
                     Use default credential
                   </Button>
-                  <Button size="small" onClick={() => go()}>
+                  <Button size="small" disabled={connecting} onClick={() => go()}>
                     Connect with token
                   </Button>
                 </div>
