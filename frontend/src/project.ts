@@ -7,6 +7,21 @@ export const layouts: Record<Layout, string> = {
   ROADMAP_LAYOUT: 'Roadmap',
 }
 export const writableTypes = ['TEXT', 'SINGLE_SELECT', 'MULTI_SELECT', 'ITERATION', 'NUMBER', 'DATE']
+export function fieldDate(value: number | string) {
+  const date = String(value)
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    !Number.isFinite(Date.parse(date)) ||
+    new Date(date).toISOString().slice(0, 10) !== date
+  )
+    throw new Error('Enter a date in YYYY-MM-DD format.')
+  return date
+}
+export function fieldNumber(value: number | string) {
+  const number = Number(value)
+  if (!String(value).trim() || !Number.isFinite(number)) throw new Error('Enter a valid number.')
+  return number
+}
 export function editable(f: Field, i: Item) {
   if (i.kind === 'Redacted') return false
   const caps = i.permissions

@@ -1,4 +1,5 @@
 import {graphql} from './bridge'
+import {fieldDate, fieldNumber} from './project'
 import {fieldFragment, toField, type RawField} from './githubRead'
 import type {Field, IssueEdit, Item, ItemPermissions, NewField, SummaryEdit, Target, View} from './model'
 
@@ -47,19 +48,12 @@ function fieldValue(field: Field, value: string | number | null) {
       return clear ? null : issue ? {textValue: String(value)} : {text: String(value)}
     case 'NUMBER': {
       if (clear) return null
-      const number = Number(value)
-      if (!String(value).trim() || !Number.isFinite(number)) throw new Error('Enter a valid number.')
+      const number = fieldNumber(value)
       return issue ? {numberValue: number} : {number}
     }
     case 'DATE': {
       if (clear) return null
-      const date = String(value)
-      if (
-        !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-        !Number.isFinite(Date.parse(date)) ||
-        new Date(date).toISOString().slice(0, 10) !== date
-      )
-        throw new Error('Enter a date in YYYY-MM-DD format.')
+      const date = fieldDate(value)
       return issue ? {dateValue: date} : {date}
     }
     case 'SINGLE_SELECT':
