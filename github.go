@@ -102,7 +102,7 @@ func (d *Desktop) GraphQL(ctx context.Context, payload string) (Result, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("User-Agent", "Project-Desk/1.0 (MyGo)")
+	req.Header.Set("User-Agent", "Project-Desk (MyGo)")
 	client := http.Client{Transport: d.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(req)
 	if err != nil {

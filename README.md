@@ -4,6 +4,10 @@
 
 Manage [GitHub Projects](https://docs.github.com/en/issues/planning-and-tracking-with-projects) on macOS. Filter issues in a table, move cards on a board and plan dates on a roadmap. Project Desk runs locally with [MyGo](https://github.com/egoist/mygo), Go, React and [Primer](https://primer.style/).
 
+[Download the latest DMG](https://github.com/FradSer/project-desk/releases/latest) for Apple silicon and Intel Macs running macOS 13.3 or later. Open the disk image and drag **Project Desk** to **Applications**.
+
+The app is signed ad hoc and has no Apple notarization. [Gatekeeper](https://support.apple.com/en-us/102445) may block the download from opening. You can also [build from source](#build-from-source).
+
 ## Try Orbit
 
 Orbit is a fictional project that opens on first launch. No GitHub sign-in is required. Follow **Resume a workspace on a second device** (`#102`) across three views.
@@ -25,7 +29,7 @@ bun run dev:web
 
 ## Connect a GitHub project
 
-Press **⌘ O** in the [desktop app](#build-from-source) and paste a project or saved view URL. You can also enter `owner#number` or type an account name and select **List projects**. Choose **User** for a personal account.
+Press **⌘ O** in the desktop app and paste a project or saved view URL. You can also enter `owner#number` or type an account name and select **List projects**. Choose **User** for a personal account.
 
 After a successful connection, Project Desk reopens the project on the next launch. Choose **Open local sample** from the navigation menu to return to Orbit.
 
@@ -76,7 +80,7 @@ go vet ./...
 go tool mygo build -platform darwin/universal
 ```
 
-The app and disk image are in `build/darwin-universal/`. The default local signing is ad hoc. Distribution to other Macs can require Developer ID signing and notarization. The bundle targets macOS 13.3 or later.
+The app and disk image are in `build/darwin-universal/`. MyGo uses ad hoc signing by default.
 
 Use `bun run dev` for desktop development. The checks regenerate the typed Go bindings, type-check the frontend and run offline Go and Bun tests.
 
