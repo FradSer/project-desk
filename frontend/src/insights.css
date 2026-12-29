@@ -1,0 +1,287 @@
+.insights {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  color: var(--fgColor-default);
+  background-color: var(--bgColor-default);
+  font-size: 14px;
+}
+.insights .ins-nav {
+  box-sizing: border-box;
+  flex: 0 0 300px;
+  padding: 16px 16px 16px 24px;
+  border-right: 1px solid var(--borderColor-default);
+  overflow: auto;
+}
+.insights .ins-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  container-type: inline-size;
+}
+.insights .ins-main {
+  max-width: 980px;
+  margin: auto;
+  padding: 24px 32px;
+}
+.insights .ins-heading,
+.insights .ins-filter,
+.insights .ins-tools,
+.insights .ins-legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.insights .ins-heading {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--borderColor-muted);
+  padding-bottom: 12px;
+}
+.insights .ins-heading h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 400;
+  line-height: 32px;
+  overflow-wrap: anywhere;
+}
+.insights .ins-main p {
+  margin: 16px 0;
+}
+.insights .ins-main [role='alert'] {
+  color: var(--fgColor-danger);
+}
+.insights .ins-filter {
+  flex-wrap: wrap;
+}
+.insights .ins-filter > :first-child {
+  flex: 1 1 230px;
+  min-width: 180px;
+}
+.insights .ins-tools {
+  flex-wrap: wrap;
+  margin: 16px 0;
+}
+.insights .ins-tools > :last-child {
+  margin-left: auto;
+}
+.insights .ins-empty {
+  text-align: center;
+  padding: 72px 16px;
+  color: var(--fgColor-muted);
+  border: 1px dashed var(--borderColor-default);
+  border-radius: 6px;
+}
+.insights .ins-note {
+  color: var(--fgColor-muted);
+  margin-top: 20px;
+  font-size: 12px;
+  line-height: 20px;
+}
+.insights .ins-note button {
+  margin-left: 8px;
+  vertical-align: baseline;
+}
+
+.insights .ins-plot {
+  position: relative;
+  margin: 36px 42px 44px;
+  height: clamp(220px, 39vh, 420px);
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  outline-offset: 6px;
+  cursor: crosshair;
+  user-select: none;
+  touch-action: pan-y;
+}
+.insights .ins-plot > svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+  stroke-linejoin: round;
+}
+.insights .ins-rule {
+  position: absolute;
+  width: 100%;
+  height: 1px;
+  background-color: var(--borderColor-muted);
+}
+.insights .ins-rule span {
+  position: absolute;
+  right: calc(100% + 10px);
+  transform: translateY(-50%);
+  font-variant-numeric: tabular-nums;
+}
+.insights .ins-date {
+  position: absolute;
+  top: calc(100% + 8px);
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.insights .ins-All {
+  color: var(--fgColor-accent);
+}
+.insights .ins-Completed {
+  color: var(--fgColor-success);
+}
+.insights .ins-cursor {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-left: 1px dashed var(--borderColor-emphasis);
+  pointer-events: none;
+}
+.insights .ins-cursor i {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  transform: translate(-55%, 50%);
+  background: currentColor;
+  border: 2px solid var(--bgColor-default);
+}
+.insights .ins-tip {
+  position: absolute;
+  top: 8px;
+  min-width: 136px;
+  padding: 8px 12px;
+  background: var(--overlay-bgColor, var(--bgColor-default));
+  color: var(--fgColor-default);
+  border-radius: 6px;
+  box-shadow: var(--shadow-floating-small);
+}
+.insights .ins-tip div {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+.insights .ins-legend {
+  justify-content: center;
+}
+.insights .ins-legend button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.insights .ins-legend button[aria-disabled='true'] {
+  cursor: default;
+}
+.insights .ins-legend button[aria-pressed='false'] {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+.insights .ins-legend button:not([aria-disabled='true']):hover {
+  background-color: var(--control-transparent-bgColor-hover);
+}
+.insights .ins-legend i {
+  width: 18px;
+  height: 3px;
+  background: currentColor;
+  border-radius: 4px;
+}
+.insights .ins-data {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  border-collapse: collapse;
+}
+.insights .ins-data :is(th, td) {
+  border-bottom: 1px solid var(--borderColor-muted);
+  padding: 10px 12px;
+}
+.insights .ins-data th {
+  font-size: 12px;
+  color: var(--fgColor-muted);
+}
+.insights .ins-data :is(th, td):first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.insights .ins-data tbody tr:hover {
+  background: var(--control-transparent-bgColor-hover);
+}
+.insights .ins-bars :is(th, td):nth-child(2) {
+  width: 62%;
+}
+.insights .ins-bars :is(th, td):last-child {
+  white-space: nowrap;
+}
+.insights .ins-track,
+.insights .ins-track > div {
+  border-radius: 3px;
+  height: 20px;
+}
+.insights .ins-track {
+  background: var(--bgColor-neutral-muted);
+}
+.insights .ins-track > div {
+  background: var(--fgColor-accent);
+}
+
+.insights .ins-settings {
+  box-sizing: border-box;
+  flex: 0 0 264px;
+  min-width: 0;
+  padding: 20px;
+  border-left: 1px solid var(--borderColor-default);
+  overflow: auto;
+}
+.insights .ins-settings h3 {
+  margin: 0;
+  font-weight: 600;
+  font-size: 16px;
+}
+.insights .ins-settings label {
+  display: grid;
+  gap: 6px;
+  margin-top: 16px;
+  font-weight: 600;
+}
+.insights .ins-settings :is(input, select) {
+  font-weight: 400;
+}
+.insights .ins-settings p {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  margin: 16px 0;
+}
+
+@media (max-width: 1100px) {
+  .insights .ins-nav {
+    flex-basis: 216px;
+    padding-inline: 16px 8px;
+  }
+  .insights .ins-settings {
+    flex-basis: 230px;
+    padding: 16px;
+  }
+}
+@media (max-width: 960px) {
+  .insights:has(.ins-settings) .ins-nav {
+    display: none;
+  }
+}
+@container (max-width: 620px) {
+  .insights .ins-main {
+    padding: 16px;
+  }
+  .insights .ins-date:nth-of-type(even):not(:last-of-type) {
+    display: none;
+  }
+  .insights .ins-date:nth-last-of-type(2) {
+    display: none;
+  }
+  .insights .ins-tools > :last-child {
+    margin-left: 0;
+  }
+  .insights .ins-bars :is(th, td):nth-child(2) {
+    width: 46%;
+  }
+}

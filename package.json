@@ -1,0 +1,33 @@
+{
+  "name": "project-desk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "go tool mygo dev",
+    "dev:web": "vite",
+    "generate": "go tool mygo generate",
+    "build:web": "tsc --noEmit && vite build",
+    "build": "go tool mygo build",
+    "check": "go tool mygo generate && tsc --noEmit && go test ./... && bun test frontend/src"
+  },
+  "dependencies": {
+    "@primer/octicons-react": "19.44.0",
+    "@primer/primitives": "11.10.1",
+    "@primer/react": "38.50.0",
+    "mygo-runtime": "1.0.0-beta.18",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-is": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/react-is": "^19",
+    "typescript": "^6",
+    "vite": "^8"
+  }
+}
