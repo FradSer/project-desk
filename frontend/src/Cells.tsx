@@ -3,6 +3,7 @@ import {Button, ProgressBar} from '@primer/react'
 import {
   CheckIcon,
   ChevronDownIcon,
+  DashIcon,
   LockIcon,
   PencilIcon,
   RepoIcon,
@@ -170,6 +171,7 @@ export function FieldCell({item, field, sidebar = false}: {item: Item; field: Fi
 }
 
 const builtIn = ['Labels', 'Assignees', 'Type', 'Milestone']
+const scalarTypes = ['DATE', 'NUMBER', 'TEXT']
 async function optionsFor(p: Project, i: Item, field: Field, live: boolean) {
   if (!builtIn.includes(field.name)) return null
   if (!live) return choicesIn(p)
@@ -201,19 +203,59 @@ function getChoices(f: Field, i: Item, c?: Choices | null): [Option[], string[]]
       ]
   }
 }
+export function cellSelection(items: Item[], field: Field) {
+  const raw = (i: Item) => String(i.values[field.id] ?? '')
+  const first = raw(items[0])
+  const text = items.every((i) => raw(i) === first) ? first : undefined
+  const picked: string[] = [],
+    mixed: string[] = []
+  if (!scalarTypes.includes(field.type)) {
+    const counts = new Map<string, number>()
+    for (const item of items)
+      for (const id of getChoices(field, item)[1]) counts.set(id, (counts.get(id) ?? 0) + 1)
+    for (const [id, count] of counts) (count === items.length ? picked : mixed).push(id)
+  }
+  return {text, picked, mixed}
+}
+
+// A multi-select mutation replaces the entire list. Apply only explicit toggles to each current row.
+export function editMultiSelect(
+  ids: string[],
+  field: Field,
+  original: ReturnType<typeof cellSelection>,
+  picked: string[],
+  mixed: string[],
+) {
+  const added = picked.filter((id) => !original.picked.includes(id))
+  const removed = [...original.picked, ...original.mixed].filter(
+    (id) => !picked.includes(id) && !mixed.includes(id),
+  )
+  return updateItems(ids, [
+    {field, value: (item) => mergeSelection(getChoices(field, item)[1], removed, added).join(',') || null},
+  ])
+}
+
 export function CellEditor({picker: {field: f, ids, anchor}, close}: {picker: Picker; close: () => void}) {
   const {p, live, commit, fieldDialog} = useDesk()
   const item = p.items.find((i) => i.id === ids[0])!
   const {data, error: loadError} = useResource(() => optionsFor(p, item, f, live), f.id + item.id)
-  const [opts, selected] = getChoices(f, item, data)
+  const [opts] = getChoices(f, item, data)
   const multi = f.type === 'MULTI_SELECT' || f.name === 'Labels' || f.name === 'Assignees'
-  const [original] = useState(selected)
-  const [picked, setPicked] = useState(selected)
-  const [text, setText] = useState(String(item.values[f.id] ?? ''))
+  const [original] = useState(() => {
+    const targets = new Set(ids)
+    return cellSelection(
+      p.items.filter((i) => targets.has(i.id)),
+      f,
+    )
+  })
+  const [picked, setPicked] = useState(original.picked)
+  const [mixed, setMixed] = useState(original.mixed)
+  const [text, setText] = useState(original.text ?? '')
   const [search, setSearch] = useState(''),
     [error, setError] = useState(''),
     [pending, setPending] = useState(false)
-  const isScalar = ['DATE', 'NUMBER', 'TEXT'].includes(f.type)
+  const isScalar = scalarTypes.includes(f.type)
+  const canSubmit = ids.length === 1 || text !== (original.text ?? '')
   const matches = opts.filter((o) => o.name.toLowerCase().includes(search.toLowerCase()))
   async function save(values: string[]) {
     if (pending) return
@@ -223,7 +265,7 @@ export function CellEditor({picker: {field: f, ids, anchor}, close}: {picker: Pi
       if (data && multi) {
         await commit((project, remote) => {
           const current = getItem(project, item.id)
-          const next = mergeSelection(getChoices(f, current)[1], original, values)
+          const next = mergeSelection(getChoices(f, current)[1], original.picked, values)
           const patch = f.name === 'Assignees' ? {assigneeIds: next} : {labelIds: next}
           return editContent(item.id, patch, {
             ...data,
@@ -235,6 +277,8 @@ export function CellEditor({picker: {field: f, ids, anchor}, close}: {picker: Pi
         const patch: IssueEdit =
           f.name === 'Milestone' ? {milestoneId: values[0] || null} : {issueTypeId: values[0] || null}
         await commit(editContent(item.id, patch, data))
+      } else if (f.type === 'MULTI_SELECT') {
+        await commit(editMultiSelect(ids, f, original, values, mixed))
       } else {
         const value = values.join(',') || null
         if (f.type === 'NUMBER' && value !== null && !Number.isFinite(Number(value)))
@@ -250,8 +294,9 @@ export function CellEditor({picker: {field: f, ids, anchor}, close}: {picker: Pi
     }
   }
   function choose(id: string) {
-    if (multi) setPicked((old) => (old.includes(id) ? old.filter((o) => o !== id) : [...old, id]))
-    else void save([id])
+    if (!multi) return void save([id])
+    setMixed((old) => old.filter((o) => o !== id))
+    setPicked((old) => (old.includes(id) ? old.filter((o) => o !== id) : [...old, id]))
   }
   let body: ReactNode
   if (isScalar)
@@ -260,15 +305,12 @@ export function CellEditor({picker: {field: f, ids, anchor}, close}: {picker: Pi
         className="scalarForm"
         onSubmit={(e) => {
           e.preventDefault()
-          void save([text])
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault()
-            void save([text])
-          }
+          if (canSubmit) void save([text])
         }}
       >
+        {original.text === undefined && (
+          <div className="hint">Multiple values. Enter a value to set all items.</div>
+        )}
         {f.type === 'TEXT' ? (
           <textarea
             autoFocus
@@ -277,6 +319,12 @@ export function CellEditor({picker: {field: f, ids, anchor}, close}: {picker: Pi
             rows={4}
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                e.currentTarget.form?.requestSubmit()
+              }
+            }}
           />
         ) : (
           <input
@@ -293,7 +341,7 @@ export function CellEditor({picker: {field: f, ids, anchor}, close}: {picker: Pi
           <Button type="button" disabled={pending} variant="invisible" size="small" onClick={() => save([])}>
             Clear
           </Button>
-          <Button size="small" loading={pending} type="submit" variant="primary">
+          <Button size="small" loading={pending} disabled={!canSubmit} type="submit" variant="primary">
             Save
           </Button>
         </div>
@@ -319,6 +367,7 @@ export function CellEditor({picker: {field: f, ids, anchor}, close}: {picker: Pi
             }}
           />
         </div>
+        {mixed.length > 0 && <div className="hint">A dash means some items have this value.</div>}
         <div className="options" role="listbox" aria-label={f.name} aria-multiselectable={multi}>
           {matches.map((o) => {
             const actor = f.name === 'Assignees' ? data?.assignees.find((a) => a.id === o.id) : undefined
@@ -329,9 +378,12 @@ export function CellEditor({picker: {field: f, ids, anchor}, close}: {picker: Pi
                 key={o.id}
                 role="option"
                 aria-selected={picked.includes(o.id)}
+                aria-label={mixed.includes(o.id) ? o.name + ' (some items)' : undefined}
                 onClick={() => choose(o.id)}
               >
-                <span className="tick">{picked.includes(o.id) && <CheckIcon />}</span>
+                <span className="tick">
+                  {mixed.includes(o.id) ? <DashIcon /> : picked.includes(o.id) && <CheckIcon />}
+                </span>
                 {actor ? (
                   <>
                     <Face who={actor} />
@@ -352,7 +404,11 @@ export function CellEditor({picker: {field: f, ids, anchor}, close}: {picker: Pi
           <Button
             variant="invisible"
             size="small"
-            onClick={() => (multi ? setPicked([]) : save([]))}
+            onClick={() => {
+              if (!multi) return void save([])
+              setMixed([])
+              setPicked([])
+            }}
             disabled={pending}
           >
             Clear

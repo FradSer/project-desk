@@ -17,6 +17,7 @@ import {initialValues} from './filters'
 
 export type Edit = (p: Project, live: boolean) => Promise<void> | void
 export type ValueChange = {field: Field; value: string | number | null}
+type ItemChange = ValueChange | {field: Field; value: (item: Item) => ValueChange['value']}
 export type AddInput = {title?: string; body?: string; repoId?: string; contentId?: string; parentId?: string}
 export type AddContext = {
   initial?: ValueChange[]
@@ -37,7 +38,7 @@ function localStatus(p: Project, i: Item, name: string) {
   if (status && opt) i.values[status.id] = opt.id
 }
 
-export function updateItems(ids: string[], changes: ValueChange[], after?: string | null): Edit {
+export function updateItems(ids: string[], changes: ItemChange[], after?: string | null): Edit {
   return async (p, live) => {
     const items = Array.from(new Set(ids), (id) => getItem(p, id))
     for (const i of items)
@@ -46,7 +47,8 @@ export function updateItems(ids: string[], changes: ValueChange[], after?: strin
     let written = 0
     try {
       for (const i of items) {
-        for (const {field, value} of changes) {
+        for (const {field, value: change} of changes) {
+          const value = typeof change === 'function' ? change(i) : change
           if (String(i.values[field.id] ?? '') === String(value ?? '')) continue
           if (live) await api.setValue(p.id, i.id, field, value, i)
           changeValue(i, field, value)
