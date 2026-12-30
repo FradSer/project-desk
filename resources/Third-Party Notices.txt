@@ -2,6 +2,11 @@ Project Desk | Third-party notices
 
 The app icon is adapted from the Project glyph in GitHub Octicons. Its MIT license is included below.
 
+ghpm (MIT)
+Copyright (c) 2026 jackchuka
+https://github.com/jackchuka/ghpm/tree/d2f4686f6673400906c86d79afa12515d9748e14
+The original skills, references and license ship in ghpm/skills and ghpm/LICENSE.
+
 ------------------------------------------------------------------------
 
 @earendil-works/chord 1.12.0 (MIT)
