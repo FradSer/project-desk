@@ -6,7 +6,7 @@ import {useDesk} from './desk'
 import {findRepository, searchItems} from './githubRead'
 import {convertDraft, PartialWriteError} from './githubWrite'
 import type {Item, Project, Repo} from './model'
-import {repositoryOptions, message, remember, timestamp, toLink} from './project'
+import {keyFor, repositoryOptions, message, remember, timestamp, toLink} from './project'
 import {Failure, ItemIcon, Submit} from './ui'
 import {MarkdownEditor} from './ProjectPanels'
 import './add-item.css'
@@ -244,12 +244,13 @@ function Existing({
 }
 
 export function AddItem({context, close}: {context: AddContext; close: () => void}) {
-  const {p, view, commit, writing, setNotice} = useDesk()
-  const {parent, initial} = context
+  const {p, view, commit, writing, setNotice, base} = useDesk()
+  const {parent, initial, issueDraft} = context
   const repo = useRepository(parent)
   const choices: Mode[] = parent ? ['issue', 'existing'] : ['draft', 'issue', 'existing']
-  const seed = context.title ?? ''
-  const existing = context.mode === 'existing' || (!context.mode && (reference.test(seed) || /^#\d+$/.test(seed)))
+  const seed = issueDraft?.title ?? context.title ?? ''
+  const existing =
+    context.mode === 'existing' || (!context.mode && (reference.test(seed) || /^#\d+$/.test(seed)))
   const [mode, setMode] = useState<Mode>(
     existing
       ? 'existing'
@@ -258,7 +259,7 @@ export function AddItem({context, close}: {context: AddContext; close: () => voi
         : 'draft',
   )
   const [title, setTitle] = useState(existing ? '' : seed)
-  const [body, setBody] = useState('')
+  const [body, setBody] = useState(issueDraft?.body ?? '')
   const [query, setQuery] = useState(existing ? seed : '')
   const [selected, choose] = useState<Match>()
   const label =
@@ -277,6 +278,7 @@ export function AddItem({context, close}: {context: AddContext; close: () => voi
     try {
       await commit(
         async (project, remote) => {
+          if (keyFor(project) !== base) throw Error('The project or account changed. Open the editor again.')
           if (mode === 'existing') {
             if (!selected) throw Error('Choose an item.')
             if (parent) return editRelationship(parent.id, selected.id, true)(project, remote)
@@ -289,11 +291,12 @@ export function AddItem({context, close}: {context: AddContext; close: () => voi
           const issue = parent ? getItem(project, parent.id) : undefined
           return addToProject(
             {title: title.trim(), body, repoId, parentId: issue?.contentId},
-            view,
+            // The issue editor only previews the repository, title and body.
+            issueDraft ? {...view, filter: ''} : view,
             initial,
           )(project, remote)
         },
-        {forceRefresh: true},
+        {forceRefresh: true, refreshFirst: !!issueDraft},
       )
     } catch (error) {
       // The workspace displays the partial result and refreshes. A second submit could create a duplicate issue.
@@ -306,7 +309,7 @@ export function AddItem({context, close}: {context: AddContext; close: () => voi
   return (
     <Submit
       wide
-      title={parent ? 'Add sub-issue' : 'Add item'}
+      title={parent ? 'Add sub-issue' : issueDraft && mode === 'issue' ? 'Review issue' : 'Add item'}
       close={close}
       submit={submit}
       label={label}

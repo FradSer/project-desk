@@ -225,11 +225,19 @@ function currentStatus(updates: StatusUpdate[], status: StatusUpdate) {
   return current
 }
 
-export function StatusDialog({status, close}: {status?: StatusUpdate; close: () => void}) {
+export function StatusDialog({
+  status,
+  draft,
+  close,
+}: {
+  status?: StatusUpdate
+  draft?: string
+  close: () => void
+}) {
   const {p, commit, setNotice, writing} = useDesk()
   const previous = status ?? p.statusUpdates[0]
   const [value, setValue] = useState(previous?.status ?? '')
-  const [body, setBody] = useState(status?.body ?? '')
+  const [body, setBody] = useState(status?.body ?? draft ?? '')
   const [startDate, setStart] = useState(previous?.startDate ?? '')
   const [targetDate, setTarget] = useState(previous?.targetDate ?? '')
   const invalid = !!startDate && !!targetDate && targetDate < startDate

@@ -1,0 +1,189 @@
+import 'fake-indexeddb/auto'
+import {afterEach, expect, mock, spyOn, test} from 'bun:test'
+import {openChat} from './aiChat'
+import {preset, providers} from './aiProviders'
+import * as settings from './aiSettings'
+import * as project from './project'
+
+const key = 'fixture-only-key'
+const snapshot = '{"project":"Orbit","number":102}'
+const name = 'propose_project_changes'
+const changes = {updates: [{row: 1, field: 'Status', value: 'Done'}], drafts: []}
+const args = JSON.stringify(changes)
+const signal = new AbortController().signal
+
+afterEach(async () => {
+  if (settings.aiSession()) await settings.disconnectAI()
+  mock.restore()
+})
+
+function sse(events: {type: string; [key: string]: unknown}[]) {
+  const body = events.map((e) => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join('')
+  return new Response(body, {headers: {'Content-Type': 'text/event-stream'}})
+}
+
+function responses(text?: string) {
+  const start = text
+    ? {type: 'message', id: 'msg_1', role: 'assistant', content: []}
+    : {type: 'function_call', id: 'fc_1', call_id: 'call_1', name, arguments: ''}
+  const done = text
+    ? {...start, content: [{type: 'output_text', text, annotations: []}]}
+    : {...start, arguments: args}
+  return sse([
+    {type: 'response.created', response: {id: 'resp_1'}},
+    {type: 'response.output_item.added', output_index: 0, item: start},
+    {
+      type: text ? 'response.output_text.delta' : 'response.function_call_arguments.delta',
+      output_index: 0,
+      delta: text ?? args,
+    },
+    {type: 'response.output_item.done', output_index: 0, item: done},
+    {type: 'response.completed', response: {id: 'resp_1', status: 'completed', output: [done]}},
+  ])
+}
+
+function messages(text?: string) {
+  const content_block = text ? {type: 'text', text: ''} : {type: 'tool_use', id: 'toolu_1', name, input: {}}
+  const delta = text ? {type: 'text_delta', text} : {type: 'input_json_delta', partial_json: args}
+  return sse([
+    {
+      type: 'message_start',
+      message: {id: 'msg_1', role: 'assistant', content: [], usage: {input_tokens: 12}},
+    },
+    {type: 'content_block_start', index: 0, content_block},
+    {type: 'content_block_delta', index: 0, delta},
+    {type: 'content_block_stop', index: 0},
+    {type: 'message_delta', delta: {stop_reason: text ? 'end_turn' : 'tool_use'}, usage: {output_tokens: 4}},
+    {type: 'message_stop'},
+  ])
+}
+
+for (const provider of ['openai', 'anthropic'] as const) {
+  test(provider + ' sends the selected model without requesting a fallback or remote thread', async () => {
+    const stream = provider === 'openai' ? responses : messages
+    const send = spyOn(globalThis, 'fetch').mockRejectedValue(Error('Unexpected request'))
+    spyOn(project, 'remember').mockImplementation(() => {})
+    for (const {id} of providers[provider].models) {
+      send.mockResolvedValueOnce(stream('OK'))
+      const config = {...preset(provider), model: id, keepChat: false, tools: false}
+      await settings.configureAI(config, key)
+      const chat = await openChat(config, snapshot, 'fixture')
+      try {
+        await chat.ask('Check the project', () => {}, signal)
+        const body = JSON.parse(String(send.mock.calls.at(-1)?.[1]?.body))
+        expect(body.model).toBe(id)
+        expect(body.fallbacks).toBeUndefined()
+        expect(body.thread).toBeUndefined()
+        expect(body.tools).toBeUndefined()
+      } finally {
+        await chat.close()
+      }
+    }
+    expect(send).toHaveBeenCalledTimes(providers[provider].models.length)
+  })
+
+  test(
+    provider + ' streams answers, disables tools for ghpm, and stages changes without exposing keys',
+    async () => {
+      const openai = provider === 'openai'
+      const stream = openai ? responses : messages
+      const send = spyOn(globalThis, 'fetch')
+        .mockRejectedValue(Error('Unexpected request'))
+        .mockResolvedValueOnce(stream('Original reply'))
+        .mockResolvedValueOnce(stream('Selected item'))
+        .mockResolvedValueOnce(stream())
+        .mockResolvedValueOnce(stream('Follow-up reply'))
+      spyOn(project, 'remember').mockImplementation(() => {})
+      const bridge = spyOn(settings, 'chatRequest')
+      const config = {...preset(provider), keepChat: false, tools: true}
+      await settings.configureAI(config, key)
+      const chat = await openChat(config, snapshot, 'fixture', true)
+      const ask = (q: string) => chat.ask(q, () => {}, signal)
+      try {
+        await ask('What needs attention?')
+        expect(chat.history.at(-1)?.text).toBe('Original reply')
+        await ask('/ghpm-suggest two hours')
+        expect(await ask('Move #102 to Done')).toEqual(changes)
+        await ask('What happens next?')
+        expect(chat.history.at(-1)?.text).toBe('Follow-up reply')
+        expect(send).toHaveBeenCalledTimes(4)
+        expect(bridge).toHaveBeenCalledTimes(4)
+        for (const [, init, protocol] of bridge.mock.calls) {
+          expect(protocol).toBe(provider)
+          expect(JSON.stringify(Object.fromEntries(new Headers(init.headers)))).not.toContain(key)
+        }
+        for (const [endpoint, init] of send.mock.calls) {
+          const url = openai ? 'https://api.openai.com/v1/responses' : 'https://api.anthropic.com/v1/messages'
+          expect(endpoint).toBe(url)
+          expect(init).toMatchObject({method: 'POST', credentials: 'omit', redirect: 'error'})
+          const headers = new Headers(init?.headers)
+          expect(headers.get('authorization')).toBe(openai ? 'Bearer ' + key : null)
+          expect(headers.get('x-api-key')).toBe(openai ? null : key)
+          if (!openai) {
+            expect(headers.get('anthropic-version')).toBe('2023-06-01')
+            expect(headers.get('anthropic-dangerous-direct-browser-access')).toBe('true')
+          }
+        }
+        const bodies = send.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+        for (const body of bodies) {
+          expect(body.model).toBe(config.model)
+          expect(body.stream).toBeTrue()
+          if (openai) expect(body.store).toBeFalse()
+          else expect(body.max_tokens).toBeGreaterThan(0)
+          expect(JSON.stringify(body[openai ? 'input' : 'messages'])).toContain('Orbit')
+        }
+        const [first, command, proposal, followUp] = bodies
+        expect(first.tools.map((tool: {name: string}) => tool.name)).toEqual([name])
+        expect(command.tools).toBeUndefined()
+        expect(JSON.stringify(command)).toContain('Original reply')
+        expect(JSON.stringify(command)).toContain('Proximity')
+        expect(JSON.stringify(command)).not.toMatch(/additional_tools|tool_addition/)
+        expect(proposal.tools).toEqual(first.tools)
+        expect(JSON.stringify(proposal)).not.toContain('Proximity')
+        expect(JSON.stringify(followUp)).toContain('Submitted one batch')
+        expect(JSON.stringify([bodies, chat.history])).not.toMatch(/fixture-only-key|sk-placeholder/)
+      } finally {
+        await chat.close()
+      }
+    },
+  )
+
+  test(provider + ' accepts manual model IDs and keeps same-address legacy chats read-only', async () => {
+    const {baseURL} = preset(provider)
+    const legacy = {baseURL, model: 'manual-model', keepChat: true, tools: false}
+    const native = {...legacy, provider}
+    const db = 'test-' + crypto.randomUUID()
+    const event = {choices: [{index: 0, delta: {content: 'Old reply'}, finish_reason: 'stop'}]}
+    const send = spyOn(globalThis, 'fetch')
+      .mockRejectedValue(Error('Unexpected request'))
+      .mockResolvedValueOnce(new Response('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n'))
+      .mockResolvedValueOnce(provider === 'openai' ? responses('New reply') : messages('New reply'))
+    spyOn(project, 'remember').mockImplementation(() => {})
+    await settings.configureAI(legacy, key)
+    let chat = await openChat(legacy, snapshot, db)
+    try {
+      await chat.ask('Old question', () => {}, signal)
+      expect(send.mock.calls[0][0]).toBe(baseURL + '/chat/completions')
+      await chat.close()
+      chat = await openChat({...legacy, provider: 'custom'}, snapshot, db)
+      expect(chat.readOnly).toBeFalse()
+      expect(chat.history.at(-1)?.text).toBe('Old reply')
+      await chat.close()
+      await settings.configureAI(native, key)
+      chat = await openChat(native, snapshot, db)
+      expect(chat.readOnly).toBeTrue()
+      await expect(chat.ask('Continue', () => {}, signal)).rejects.toThrow('Start a new chat')
+      expect(send).toHaveBeenCalledTimes(1)
+      await chat.close()
+      chat = await openChat({...native, keepChat: false}, snapshot, db)
+      await chat.ask('New question', () => {}, signal)
+      expect(chat.history.at(-1)?.text).toBe('New reply')
+      const body = String(send.mock.calls[1][1]?.body)
+      expect(JSON.parse(body).model).toBe(legacy.model)
+      expect(body).not.toContain('Old question')
+    } finally {
+      await chat.close()
+      indexedDB.deleteDatabase(db)
+    }
+  })
+}

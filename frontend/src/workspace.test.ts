@@ -7,6 +7,7 @@ import * as read from './githubRead'
 import * as storage from './project'
 import {sample} from './demo'
 import {useSession} from './workspace'
+import {access, graphql} from './bridge'
 
 afterEach(() => mock.restore())
 
@@ -53,4 +54,23 @@ test('opening the sample cancels a pending read and serializes credential change
   session.showSample()
   const retry = session.connect(target)
   expect(await Promise.all([pending, retry])).toEqual([false, true])
+})
+
+test('a reviewed edit rechecks token scope even when GitHub still reports viewerCanUpdate', async () => {
+  const {session, load} = setup()
+  await session.connect(target)
+  const before = access
+  const call = spyOn(Desktop, 'graphQL').mockResolvedValue({access: 'read', body: '{"data":{}}'})
+  const edit = mock(() => {})
+  try {
+    load.mockImplementationOnce(async () => {
+      await graphql('query { viewer { id } }')
+      return {...sample(), ...target, id: 'connected', canUpdate: true}
+    })
+    await expect(session.commit(edit, {refreshFirst: true})).rejects.toThrow('read-only')
+    expect(edit).not.toHaveBeenCalled()
+  } finally {
+    call.mockResolvedValue({access: before, body: '{"data":{}}'})
+    await graphql('query { viewer { id } }')
+  }
 })

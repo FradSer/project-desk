@@ -46,6 +46,7 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
     live,
     modal,
     picker,
+    commentDraft,
     writing,
     handle,
     commit,
@@ -58,7 +59,7 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
     setNotice,
   } = useDesk()
   const [editing, setEditing] = useState<{field: 'title' | 'body'; value: string; original: string}>()
-  const [reply, setReply] = useState('')
+  const [reply, setReply] = useState(commentDraft ?? '')
   const [revision, setRevision] = useState(0)
   const reload = () => setRevision((n) => n + 1)
   const draft = item.kind === 'DraftIssue',
@@ -85,9 +86,14 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
       ),
   )
   const exit = useRef<HTMLButtonElement>(null)
+  const commentActions = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // Loading the discussion can push a prefilled comment below the fold.
+    if (commentDraft && reply === commentDraft) commentActions.current?.scrollIntoView({block: 'nearest'})
+  }, [commentDraft, data])
   useLayoutEffect(() => {
     const previous = document.activeElement
-    exit.current?.focus({preventScroll: true})
+    if (!commentDraft) exit.current?.focus({preventScroll: true})
     return () => {
       if (previous instanceof HTMLElement) previous.focus({preventScroll: true})
     }
@@ -486,10 +492,11 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
                         label="Add a comment"
                         value={reply}
                         change={setReply}
+                        autoFocus={!!commentDraft}
                         rows={4}
                         disabled={writing}
                       />
-                      <div className="formActions">
+                      <div className="formActions" ref={commentActions}>
                         {canChangeState && (
                           <Button
                             disabled={writing}

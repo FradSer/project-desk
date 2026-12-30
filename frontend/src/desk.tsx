@@ -12,9 +12,18 @@ import {
   type LocalView,
   type ViewDraft,
 } from './project'
-import {displayValues, exportTSV, filterItems, sortItems} from './filters'
-import {changeMembership, editContent, getItem, renameField, updateFieldViews, type AddContext} from './actions'
+import {exportTSV} from './filters'
+import {sliceItems, viewResults, viewRows} from './viewRows'
+import {
+  changeMembership,
+  editContent,
+  getItem,
+  renameField,
+  updateFieldViews,
+  type AddContext,
+} from './actions'
 import {Desktop} from './mygo'
+import {aiSession} from './aiSettings'
 import * as api from './githubWrite'
 import {native, useProject} from './workspace'
 import type {Anchor, Prompt} from './ui'
@@ -25,9 +34,13 @@ export type Modal =
   | {type: 'field'; field?: Field}
   | {type: 'add'; context: AddContext}
   | {type: 'convert'; item: Item}
-  | {type: 'update'; status?: StatusUpdate}
+  | {type: 'aiSettings'; ask?: boolean}
+  | {type: 'aiReview'}
+  | {type: 'update'; status?: StatusUpdate; draft?: string}
   | {type: 'prompt'; prompt: Prompt}
 export type Picker = {anchor: Anchor; ids: string[]; field: Field}
+const defaultRows = {expanded: new Set<string>(), collapsed: new Set<string>()}
+
 export function useDeskState() {
   const session = useProject()
   const {p, commit, handle, live, setNotice} = session
@@ -36,7 +49,12 @@ export function useDeskState() {
   const [active, setActive] = useState(() => stored(base + ':last', p.views[0].id))
   const [drafts, setDrafts] = useState<Record<string, ViewDraft>>({})
   const [modal, setModal] = useState<Modal>()
-  const [drawer, setDrawer] = useState<string>()
+  const [aiOpen, setAIOpen] = useState(false)
+  const [panel, showPanel] = useState<{id: string; comment?: string}>()
+  const drawer = panel?.id
+  function setDrawer(id?: string, comment?: string) {
+    showPanel(id ? {id, comment} : undefined)
+  }
   const [picker, setPicker] = useState<Picker>()
   const [chart, setChart] = useState<View>()
   const [selected, setSelected] = useState<string[]>([])
@@ -50,18 +68,32 @@ export function useDeskState() {
   const view = useMemo(() => mergeView(original, draft), [original, draft])
   const dirty = JSON.stringify(view) !== JSON.stringify(original)
   const filter = archive ? archiveFilter : view.filter
-  const results = useMemo(() => {
-    const current = p.items.filter((i) => i.archived === archive)
-    const matches = filterItems(current, filter, p.fields, p.viewer.login)
-    return archive ? matches : sortItems(matches, view.sort, p.fields)
-  }, [p, archive, filter, view.sort])
-  const items = useMemo(() => {
-    if (archive || !view.slice || slice === undefined) return results
-    return results.filter((i) => {
-      const a = displayValues(i, view.slice!, p.fields)
-      return slice === '' ? !a.length : a.includes(slice)
+  const results = useMemo(() => viewResults(p, filter, view.sort, archive), [p, archive, filter, view.sort])
+  const items = useMemo(
+    () => (archive ? results : sliceItems(results, p.fields, view.slice, slice)),
+    [results, archive, slice, view.slice, p.fields],
+  )
+
+  // Match the lifetime of the keyed view, including the table shared with the archive.
+  const layout = archive ? 'TABLE_LAYOUT' : page === 'project' ? view.layout : ''
+  const scope = view.id + ':' + layout
+  const [folds, setFolds] = useState<typeof defaultRows & {scope: string}>()
+  const {expanded, collapsed} = folds?.scope === scope ? folds : defaultRows
+  useEffect(() => {
+    setFolds((old) => (old?.scope === scope ? old : undefined))
+  }, [scope])
+  function toggleRow(kind: keyof typeof defaultRows, key: string) {
+    setFolds((old) => {
+      const current = old?.scope === scope ? old : defaultRows
+      const next = new Set(current[kind])
+      if (!next.delete(key)) next.add(key)
+      return {...current, scope, [kind]: next}
     })
-  }, [results, archive, slice, view.slice, p.fields])
+  }
+  const rows = useMemo(
+    () => viewRows(p, view, items, expanded, collapsed, archive),
+    [p, view, items, expanded, collapsed, archive],
+  )
 
   useEffect(() => {
     setSelected([])
@@ -72,8 +104,12 @@ export function useDeskState() {
     setSelected((old) => old.filter((id) => items.some((i) => i.id === id)))
   }, [items])
 
-  function openItem(i: Item) {
-    if (i.kind !== 'Redacted') setDrawer(i.id)
+  function openAI() {
+    if (aiSession()) setAIOpen(true)
+    else setModal({type: 'aiSettings', ask: true})
+  }
+  function openItem(i: Item, comment?: string) {
+    if (i.kind !== 'Redacted') setDrawer(i.id, comment)
   }
   function renameItem(item: Item) {
     if (!p.canUpdate || item.kind === 'Redacted' || item.permissions?.update === false) return
@@ -321,6 +357,11 @@ export function useDeskState() {
     view,
     dirty,
     items,
+    ...rows,
+    expanded,
+    collapsed,
+    toggleItem: (id: string) => toggleRow('expanded', id),
+    toggleGroup: (key: string) => toggleRow('collapsed', key),
     results,
     page,
     setPage,
@@ -343,7 +384,11 @@ export function useDeskState() {
     setSlice,
     modal,
     setModal,
+    aiOpen,
+    setAIOpen,
+    openAI,
     drawer,
+    commentDraft: panel?.comment,
     setDrawer,
     picker,
     setPicker,

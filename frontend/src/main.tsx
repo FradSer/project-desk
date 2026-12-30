@@ -6,6 +6,7 @@ import '@primer/primitives/dist/css/functional/themes/light.css'
 import {ThemeProvider} from '@primer/react/next'
 import {BaseStyles, Button, ButtonGroup, CounterLabel, IconButton, Label, Spinner} from '@primer/react'
 import {
+  AiModelIcon,
   ArchiveIcon,
   ArrowLeftIcon,
   BrowserIcon,
@@ -38,6 +39,7 @@ import {anchorAt, Face, Failure, Menu} from './ui'
 import {stored, remember} from './project'
 import {updateItems} from './actions'
 import {Dialogs} from './Dialogs'
+import {Assistant} from './Assistant'
 import {FilterBar, SlicePane, ViewOptions, ViewTabs, type ViewPopup} from './ViewBar'
 import {CellEditor} from './Cells'
 import {Selection, Table} from './Table'
@@ -159,6 +161,7 @@ function TopBar({dark, toggle}: Appearance) {
         items={[
           {label: '@' + p.viewer.login, icon: <Face who={p.viewer} />, run: connect},
           {label: 'Switch project or account', icon: <MarkGithubIcon />, run: connect},
+          {label: 'AI settings', icon: <AiModelIcon />, run: () => setModal({type: 'aiSettings'})},
           live && {label: 'Open GitHub window', icon: <BrowserIcon />, run: () => openGitHub(p.url, true)},
           'divider',
           {label: dark ? 'Light theme' : 'Dark theme', icon: dark ? <SunIcon /> : <MoonIcon />, run: toggle},
@@ -290,6 +293,9 @@ function ProjectViews() {
           <Roadmap
             project={p}
             items={items}
+            groups={d.roadmapGroups ?? []}
+            collapsed={d.collapsed}
+            onToggleGroup={d.toggleGroup}
             view={view}
             readOnly={!p.canUpdate}
             onView={d.patch}
@@ -333,6 +339,12 @@ function Workspace(props: Appearance) {
     function key(e: KeyboardEvent) {
       if (e.defaultPrevented || e.isComposing || modal || picker || drawer) return
       const target = e.target as HTMLElement
+      if (page === 'project' && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault()
+        if (desk.aiOpen) desk.setAIOpen(false)
+        else desk.openAI()
+        return
+      }
       if (target.closest('[role=dialog],[role=menu],[role=menuitem]')) return
       const meta = e.metaKey || e.ctrlKey
       const inField = target.matches('input,textarea,select,[contenteditable=true]')
@@ -425,6 +437,7 @@ function Workspace(props: Appearance) {
       {picker && p.items.some((i) => i.id === picker.ids[0]) && (
         <CellEditor key={picker.field.id + picker.ids[0]} picker={picker} close={() => setPicker(undefined)} />
       )}
+      <Assistant />
       <Dialogs />
       {error ? (
         <div className="toastBox">

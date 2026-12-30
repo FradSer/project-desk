@@ -24,6 +24,7 @@ export type AddContext = {
   parent?: Item
   mode?: 'draft' | 'issue' | 'existing' | 'child'
   title?: string
+  issueDraft?: {title: string; body: string}
 }
 
 export const getItem = (p: Project, id: string) => {

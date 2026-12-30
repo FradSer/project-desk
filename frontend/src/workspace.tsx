@@ -140,7 +140,10 @@ export function useSession() {
     const id = setInterval(tick, 120_000)
     return () => clearInterval(id)
   }, [live, auto, connecting, p?.id])
-  async function commit(edit: Edit, options: {local?: boolean; forceRefresh?: boolean; deleted?: boolean} = {}) {
+  async function commit(
+    edit: Edit,
+    options: {local?: boolean; refreshFirst?: boolean; forceRefresh?: boolean; deleted?: boolean} = {},
+  ) {
     const old = current.current
     if (lock.current || connection.current || !old) throw Error('Wait for the current operation to finish.')
     const remote = old.id !== 'demo'
@@ -152,7 +155,9 @@ export function useSession() {
     setWriting(true)
     let shouldRefresh = false
     try {
-      const next = structuredClone(old)
+      const next =
+        remote && options.refreshFirst ? normalize(await loadProject(targetOf(old))) : structuredClone(old)
+      if (remote && !next.canUpdate && !options.local) throw Error('This project is read-only.')
       await edit(next, remote)
       if (remote && options.deleted) {
         remember(lastProjectKey, undefined)

@@ -8,19 +8,24 @@ import {
   ChevronRightIcon,
   PlusIcon,
 } from '@primer/octicons-react'
-import {displayValues, groupItems} from './filters'
 import type {AddContext} from './actions'
 import {groupValue} from './grouping'
 import {PartialWriteError} from './githubWrite'
 import type {Field, Item, Project, View} from './model'
 import {editable, message} from './project'
+import {dateChanges, day, range, roadmapDates, type Dates, type Span} from './roadmapDates'
 import {ItemIcon, Submit, tint} from './ui'
 import './roadmap.css'
+
+export {dateChanges}
 
 type Props = {
   project: Project
   view: View
   items: Item[]
+  groups: {name: string; items: Item[]}[]
+  collapsed: Set<string>
+  onToggleGroup: (key: string) => void
   readOnly: boolean
   onView: (patch: Partial<View>) => void
   onOpen: (item: Item) => void
@@ -30,10 +35,7 @@ type Props = {
   onError: (message: string) => void
   writing: boolean
 }
-type Dates = [Field, Field]
-type Span = [number | undefined, number | undefined]
 const scales = ['Month', 'Quarter', 'Year']
-const day = 86_400_000
 const iso = (n: number) => new Date(n * day).toISOString().slice(0, 10)
 const short = new Intl.DateTimeFormat('en-US', {month: 'short', day: 'numeric', timeZone: 'UTC'})
 const month = new Intl.DateTimeFormat('en-US', {month: 'short', timeZone: 'UTC'})
@@ -47,20 +49,6 @@ function today() {
 function monthStart(n: number, shift = 0) {
   const d = new Date(n * day)
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + shift, 1) / day
-}
-
-// Keep date-only values on calendar boundaries, including during DST transitions.
-function range(item: Item, [start, end]: Dates): Span {
-  function endpoint(f: Field, last: boolean) {
-    if (f.type === 'ITERATION') {
-      const option = f.options?.find((o) => o.id === item.values[f.id])
-      if (!option?.startDate || !Number.isFinite(Date.parse(option.startDate))) return
-      return Date.parse(option.startDate) / day + (last ? Math.max(0, (option.duration ?? 1) - 1) : 0)
-    }
-    const raw = f.type === 'DATE' ? item.values[f.id] : displayValues(item, f.name, [f])[0]
-    if (typeof raw === 'string' && Number.isFinite(Date.parse(raw))) return Math.floor(Date.parse(raw) / day)
-  }
-  return [endpoint(start, false), endpoint(end, true)]
 }
 
 function calendar(center: number, zoom: number) {
@@ -92,28 +80,6 @@ function calendar(center: number, zoom: number) {
     d = next
   }
   return {start, end, length, ticks, periods, between, percent}
-}
-
-// Each endpoint is a separate mutation. Extend the end first when moving
-// beyond it so even a partially saved range stays in chronological order.
-export function dateChanges(item: Item, fields: Dates, draft: Record<string, string>) {
-  const changes = fields.flatMap((field, i) => {
-    const value = draft[field.id]
-    if (
-      (i && field.id === fields[0].id) ||
-      value == null ||
-      !editable(field, item) ||
-      (item.values[field.id] ?? '') === value
-    )
-      return []
-    return [{field, value: value || null}]
-  })
-  if (changes.length === 2) {
-    const [next] = range({...item, values: {...item.values, ...draft}}, fields)
-    const [, previous] = range(item, fields)
-    if (next != null && previous != null && next > previous) changes.reverse()
-  }
-  return changes
 }
 
 function DateEditor({
@@ -353,6 +319,9 @@ export function Roadmap({
   project,
   view,
   items,
+  groups,
+  collapsed,
+  onToggleGroup,
   readOnly,
   onOpen,
   onView,
@@ -366,26 +335,12 @@ export function Roadmap({
   const [zoom, setZoom] = useState(0)
   const [editingId, setEditing] = useState<string>()
   const editing = project.items.find((i) => i.id === editingId)
-  const [collapsed, setCollapsed] = useState(new Set<string>())
   const now = today(),
     axis = calendar(center, zoom)
-  const planned = project.fields.filter((f) => f.type === 'DATE' || f.type === 'ITERATION')
-  const timestamps = ['Created', 'Updated', 'Closed'].map(
-    (name) => project.fields.find((f) => f.name === name) ?? {id: name, name, type: name.toUpperCase()},
-  )
-  const available = [...planned, ...timestamps.filter((t) => !planned.includes(t))]
-  const byName = (name?: string) => available.find((f) => f.name === name)
-  const start = byName(view.start) ?? planned.find((f) => /^start/i.test(f.name)) ?? planned[0] ?? timestamps[0]
-  const end =
-    byName(view.end) ??
-    planned.find((f) => /^(end|target|due)/i.test(f.name)) ??
-    planned.find((f) => f.id !== start.id) ??
-    planned[0] ??
-    timestamps[1]
-  const fields: Dates = [start, end]
+  const {fields, available} = roadmapDates(project, view)
+  const [start, end] = fields
   const status = project.fields.find((f) => f.name === 'Status')
   const grouping = project.fields.find((f) => f.name === view.group)
-  const groups = groupItems(items, grouping?.name ?? '', project.fields)
   const step = (direction: number) =>
     setCenter(zoom === 2 ? monthStart(center, direction * 12) : center + direction * axis.length)
   function select(field: Field, side: 'start' | 'end') {
@@ -481,11 +436,7 @@ export function Roadmap({
                       <button
                         className="plain rm-toggle"
                         aria-expanded={!collapsed.has(key)}
-                        onClick={() => {
-                          const next = new Set(collapsed)
-                          if (!next.delete(key)) next.add(key)
-                          setCollapsed(next)
-                        }}
+                        onClick={() => onToggleGroup(key)}
                       >
                         {collapsed.has(key) ? <ChevronRightIcon /> : <ChevronDownIcon />}
                         <span className="truncate" title={label}>

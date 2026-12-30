@@ -9,12 +9,15 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/fetch"
 )
 
 func main() {
 	app := mygo.App
 	app.SetName("Project Desk")
-	mygo.Bind(&Desktop{})
+	desktop := &Desktop{}
+	mygo.Bind(desktop)
+	mygo.Use(fetch.New(desktop.aiFetch()))
 	app.WhenReady(func() {
 		w := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Project Desk", StateKey: "project", Width: 1420, Height: 905, MinWidth: 750, MinHeight: 520,
