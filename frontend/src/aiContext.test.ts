@@ -40,6 +40,20 @@ test('AI omits bodies, text fields, URLs, hidden fields and unresolved IDs', () 
   })
 })
 
+test('Table choices use their own option IDs even when the field name is a filter alias', () => {
+  const p = sample()
+  const item = p.items[0]
+  p.fields.push(
+    {id: 'team', name: 'Author', type: 'SINGLE_SELECT', options: [{id: 'eng', name: 'Engineering'}]},
+    {id: 'tags', name: 'Label', type: 'MULTI_SELECT', options: [{id: 'mobile', name: 'iOS'}]},
+  )
+  item.values.team = 'eng'
+  item.values.tags = 'mobile,unresolved'
+  const view = {...p.views[0], fields: ['Title', 'Author', 'Label']}
+  const {text} = buildAIContext(p, view, [item], [])
+  expect(JSON.parse(text.split('\n')[1]).fields).toEqual({Author: 'Engineering', Label: 'iOS'})
+})
+
 test('AI exposes visible project field choices and keeps the same snapshot across days', () => {
   const p = sample()
   p.fields.push(
@@ -55,6 +69,7 @@ test('AI exposes visible project field choices and keeps the same snapshot acros
     expect(JSON.parse(text.split('\n')[0])).toEqual({
       project: 'Orbit',
       view: 'Overview',
+      layout: 'TABLE_LAYOUT',
       editableFields: [
         {name: 'Status', type: 'SINGLE_SELECT', options: ['Todo', 'In Progress', 'Done']},
         {name: 'Start date', type: 'DATE'},
@@ -96,7 +111,7 @@ test('Oversized or ambiguous option lists are omitted from both edit scopes', ()
   expect(text.length).toBeLessThanOrEqual(24_000)
 })
 
-test('AI respects hidden board columns, including the empty column, and uses explicit roadmap axes', () => {
+test('AI respects hidden board columns, including the empty column', () => {
   const p = sample()
   const [a, b, c] = p.items
   delete c.values.status
@@ -106,19 +121,75 @@ test('AI respects hidden board columns, including the empty column, and uses exp
   expect(result.fields.map((f) => f.name)).toEqual(['Status', 'Priority'])
   expect(JSON.parse(result.text.split('\n')[1]).fields).toEqual({Status: 'In Progress', Priority: 'High'})
   expect(buildAIContext(p, board, [a, b, c], [a.id]).count).toBe(0)
-  const roadmap = buildAIContext(p, {...p.views[3], fields: ['Title']}, [a], [])
-  const defaultAxes = buildAIContext(
-    p,
-    {...p.views[3], fields: ['Title'], start: undefined, end: undefined},
-    [a],
-    [],
-  )
+})
+
+test('Board cards show short repository names unless the full Repository field is visible', () => {
+  const p = sample()
+  const [a, , b] = p.items
+  b.number = a.number
+  const view = {...p.views[1], fields: ['Title']}
+  const cards = buildAIContext(p, view, [a, b], [])
+  const rows = cards.text.split('\n').map((line) => JSON.parse(line))
+  expect(rows[0].layout).toBe('BOARD_LAYOUT')
+  expect(rows[1].repo).toBe('orbit-desktop')
+  expect(rows[2].repo).toBe('orbit-web')
+  expect(cards.text).not.toContain('OrbitLab')
+  const full = buildAIContext(p, {...view, fields: ['Title', 'Repository']}, [a], [])
+  expect(JSON.parse(full.text.split('\n')[1]).fields.Repository).toBe('OrbitLab/orbit-desktop')
+  const table = buildAIContext(p, {...view, layout: 'TABLE_LAYOUT'}, [a], [])
+  expect(table.text).not.toContain('orbit-desktop')
+})
+
+test('Roadmap snapshots bind to the active layout and ordered axes, excluding unused table fields', () => {
+  const p = sample()
+  const [a] = p.items
+  const view = {...p.views[3], fields: [...p.views[3].fields, 'Priority', 'Estimate']}
+  const roadmap = buildAIContext(p, view, [a], [])
+  const defaultAxes = buildAIContext(p, {...view, start: undefined, end: undefined}, [a], [])
   expect(defaultAxes.text).toBe(roadmap.text)
+  expect(JSON.parse(roadmap.text.split('\n')[0])).toMatchObject({
+    layout: 'ROADMAP_LAYOUT',
+    axes: {start: 'Start date', end: 'Target date'},
+  })
   expect(roadmap.fields.map((f) => f.name)).toEqual(['Start date', 'Target date'])
   expect(JSON.parse(roadmap.text.split('\n')[1]).fields).toEqual({
     'Start date': a.values.start,
     'Target date': a.values.target,
   })
+  const reversed = buildAIContext(p, {...view, start: view.end, end: view.start}, [a], [])
+  expect(reversed.text).not.toEqual(roadmap.text)
+  const grouped = buildAIContext(p, {...view, group: 'Priority'}, [a], [])
+  expect(JSON.parse(grouped.text.split('\n')[1]).fields.Priority).toBe('High')
+  expect(grouped.fields.map((f) => f.name)).toContain('Priority')
+})
+
+test('Roadmaps retain synthetic timestamp axes even if the project has no corresponding fields', () => {
+  const p = sample()
+  const [item] = p.items
+  p.fields = p.fields.filter((f) => !['DATE', 'CREATED', 'UPDATED'].includes(f.type))
+  item.createdAt = new Date(2028, 2, 1, 12).toISOString()
+  item.updatedAt = new Date(2028, 2, 4, 12).toISOString()
+  const {text, fields} = buildAIContext(p, p.views[3], [item], [])
+  expect(JSON.parse(text.split('\n')[0]).axes).toEqual({start: 'Created', end: 'Updated'})
+  expect(JSON.parse(text.split('\n')[1]).fields).toEqual({Created: '2028-03-01', Updated: '2028-03-04'})
+  expect(fields).toEqual([])
+})
+
+test('A roadmap using one iteration for both axes includes the dates shown on its bar', () => {
+  const p = sample()
+  const [item] = p.items
+  const option = {id: 's1', name: 'Next', startDate: '2028-02-27', duration: 4}
+  p.fields.push({id: 'sprint', name: 'Sprint', type: 'ITERATION', options: [option]})
+  item.values.sprint = 's1'
+  const view = {...p.views[3], start: 'Sprint', end: 'Sprint'}
+  const {text, fields} = buildAIContext(p, view, [item], [])
+  expect(fields.map((f) => f.name)).toEqual(['Sprint'])
+  expect(JSON.parse(text.split('\n')[1])).toMatchObject({
+    fields: {Sprint: 'Next'},
+    dates: {start: '2028-02-27', end: '2028-03-01'},
+  })
+  option.duration = 7
+  expect(buildAIContext(p, view, [item], []).text).not.toEqual(text)
 })
 
 test('AI bounds the preview on complete records even with multiline titles', () => {
@@ -134,4 +205,8 @@ test('AI bounds the preview on complete records even with multiline titles', () 
   expect(lines).toHaveLength(count + 1)
   expect(JSON.parse(lines.at(-1)!)).toMatchObject({title, row: count})
   expect(itemIds).toEqual(items.slice(0, count).map((item) => item.id))
+  const start = 'A'.repeat(25_000)
+  p.fields.push({id: 'long', name: start, type: 'DATE'})
+  const roadmap = buildAIContext(p, {...p.views[3], start}, [], [])
+  expect(roadmap.text.length).toBeLessThanOrEqual(24_000)
 })

@@ -18,6 +18,49 @@ test('Shared numbers require an explicit matching repository, including across i
   expect(mentionedItems(answer, items)).toEqual([b, a])
 })
 
+test('GitHub issue and pull request targets disambiguate visible numbers across repositories', () => {
+  const [issue, , , pr] = sample().items
+  pr.number = issue.number
+  const link = '[**#102**](https://github.com/orbitlab/orbit-docs/pull/102/files?diff=split#discussion_r1)'
+  const answer = [
+    'https://example.org/#102 then ' + link,
+    'then [#102][desktop] and #102',
+    '',
+    '[desktop]: https://github.com/OrbitLab/orbit-desktop/issues/102#issuecomment-123',
+  ].join('\n')
+  expect(mentionedItems(answer, [issue, pr])).toEqual([pr, issue])
+  expect(mentionedItems(link, [issue])).toEqual([])
+  expect(mentionedItems('**OrbitLab/orbit-docs**' + link, [issue, pr])).toEqual([pr])
+  expect(mentionedItems('**OrbitLab/orbit-desktop**' + link, [issue, pr])).toEqual([])
+})
+
+test('GitHub links cannot redirect a mismatched or unshared citation to a local item', () => {
+  const [a, b, , pr] = sample().items
+  const answer = [
+    '[#102](https://github.com/another/repo/issues/102)',
+    '[#102](https://github.com/OrbitLab/orbit-desktop/issues/103)',
+    '[other/repo#102](https://github.com/OrbitLab/orbit-desktop/issues/102)',
+    '[#105](https://github.com/another/repo/pull/105)',
+    '[#105](https://github.com/OrbitLab/orbit-docs/issues/105)',
+    '[details](https://github.com/OrbitLab/orbit-desktop/issues/102)',
+  ].join(' ')
+  expect(mentionedItems(answer, [a, b, pr])).toEqual([])
+  expect(mentionedItems(answer + ' then #103', [a, b, pr])).toEqual([b])
+})
+
+test('short repository references on board cards must identify exactly one shared item', () => {
+  const [a, , b] = sample().items
+  b.number = a.number
+  expect(mentionedItems('orbit-web#102 then #102', [a, b])).toEqual([b])
+  const other = {...a, id: 'other', repo: {...a.repo!, nameWithOwner: 'Other/org-repo'}}
+  expect(mentionedItems('org-repo#102', [a, other])).toEqual([other])
+  other.repo.nameWithOwner = 'Other/orbit-desktop'
+  expect(mentionedItems('orbit-desktop#102', [a, other])).toEqual([])
+  expect(
+    mentionedItems('[orbit-desktop#102](https://github.com/Other/orbit-desktop/issues/102)', [a, other]),
+  ).toEqual([other])
+})
+
 test('AI citations skip code, URLs, fragments and invalid number boundaries', () => {
   const items = sample().items.slice(0, 4)
   const answer = [

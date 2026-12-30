@@ -49,7 +49,7 @@ test('AI accepts real dates and iteration names and rejects invalid or ambiguous
   const view = p.views[3]
   a.values.start = '2028-02-01'
   a.values.target = '2028-03-01'
-  view.fields.push('Sprint')
+  view.group = 'Sprint'
   const options = [{id: 's2', name: 'Next'}]
   p.fields.push({id: 'iteration', name: 'Sprint', type: 'ITERATION', options})
   const scope = buildAIContext(p, view, [a], [])
@@ -91,8 +91,9 @@ test('AI checks the final range on the actual roadmap axes, including implicit a
   view.start = 'Created'
   item.createdAt = '2028-03-08T12:00:00Z'
   expect(() => plan(['Target date', '2028-03-06'])).toThrow('end date')
-  expect(plan(['Start date', '2028-04-01']).summary).toHaveLength(1)
+  expect(() => plan(['Start date', '2028-04-01'])).toThrow('editable field')
   view.layout = 'TABLE_LAYOUT'
+  expect(plan(['Start date', '2028-04-01']).summary).toHaveLength(1)
   expect(plan(['Target date', '2028-03-06']).summary).toHaveLength(1)
 })
 
