@@ -1,13 +1,17 @@
 import {addToProject, getItem, updateItems, type Edit} from './actions'
+import {buildAIContext} from './aiContext'
 import {PartialWriteError} from './githubWrite'
 import type {Field, Item, Project, View} from './model'
-import {fieldDate, fieldNumber, keyFor} from './project'
+import {fieldDate, fieldNumber, keyFor, mergeView} from './project'
 import {dateChanges, range, roadmapDates, type Dates} from './roadmapDates'
+import {sliceItems, viewResults, viewRows} from './viewRows'
 
 export type ProjectChanges = {
   updates: {row: number; field: string; value: string}[]
   drafts: {title: string; body: string}[]
 }
+
+type ViewState = {selected?: string[]; slice?: string; expanded?: Set<string>; collapsed?: Set<string>}
 
 function resolveValue(field: Field, text: string) {
   if (field.isIssueField || field.issueFieldId) throw Error('Only project fields can be changed.')
@@ -50,7 +54,9 @@ function orderDates(
   updates: {id: string; field: Field; value: string | number}[],
 ) {
   for (const id of new Set(updates.map((t) => t.id))) {
-    const indices = updates.flatMap((t, i) => (t.id === id && axes.some((f) => f.id === t.field.id) ? [i] : []))
+    const indices = updates.flatMap((t, i) =>
+      t.id === id && axes.some((f) => f.id === t.field.id) ? [i] : [],
+    )
     if (!indices.length) continue
     const item = getItem(project, id)
     const draft = Object.fromEntries(indices.map((i) => [updates[i].field.id, String(updates[i].value)]))
@@ -80,14 +86,25 @@ function orderDates(
 export function planChanges(
   project: Project,
   view: View,
-  scope: {itemIds: string[]; fields: Field[]},
+  scope: {itemIds: string[]; fields: Field[]; positions?: Record<string, number[]>},
   changes: ProjectChanges,
+  state: ViewState = {},
 ): {summary: {preview: string; detail: string}[]; edit: Edit} {
   const count = changes.updates.length + changes.drafts.length
   if (!count || count > 20) throw Error('Propose between 1 and 20 changes at a time.')
   const projectKey = keyFor(project)
-  const axesFor = (p: Project) => (view.layout === 'ROADMAP_LAYOUT' ? roadmapDates(p, view).fields : undefined)
-  const axes = axesFor(project)
+  const base = project.views.find((v) => v.id === view.id)
+  if (!base) throw Error('This view is no longer available.')
+  const draft = structuredClone({base, edited: view})
+  const {
+    selected = [],
+    slice,
+    expanded = new Set<string>(),
+    collapsed = new Set<string>(),
+  } = structuredClone(state)
+  const axesFor = (p: Project, v: View) =>
+    v.layout === 'ROADMAP_LAYOUT' ? roadmapDates(p, v).fields : undefined
+  const axes = axesFor(project, view)
   const seen = new Set<string>()
   const targets = changes.updates.map(({row, field: name, value: text}) => {
     if (!Number.isInteger(row) || row < 1 || row > scope.itemIds.length)
@@ -112,8 +129,12 @@ export function planChanges(
     const to = typeof value === 'number' ? value : text
     const label = item.number ? (item.repo?.nameWithOwner ?? '') + '#' + item.number : ''
     const change = `${name} · ${from} → ${to}`
-    const preview = `${label || 'Row ' + row} · ${change}`
-    const detail = `Snapshot row ${row} · ${label ? label + ' ' : ''}${item.title}\n${change}`
+    const positions = scope.positions?.[id]
+    const where = positions?.length
+      ? `Table row${positions.length > 1 ? 's' : ''} ${positions.join(', ')}`
+      : 'Snapshot row ' + row
+    const preview = `${label || where} · ${change}`
+    const detail = `${where} · ${label ? label + ' ' : ''}${item.title}\n${change}`
     return {id, field, value, preview, detail, before: snapshot(item, field, axes)}
   })
   if (axes) orderDates(project, axes, targets)
@@ -133,13 +154,24 @@ export function planChanges(
 
   function check(p: Project) {
     if (keyFor(p) !== projectKey || !p.canUpdate) throw Error('You cannot edit this project.')
-    const currentAxes = axesFor(p)
+    // Reapply unsaved view settings to the refreshed project. Row numbers can change,
+    // so check eligibility by ID without retargeting any reviewed mutation.
+    const current = p.views.find((v) => v.id === draft.base.id)
+    if (!current) throw Error('This view is no longer available.')
+    const latest = mergeView(current, draft, true)
+    if (latest.filter !== draft.edited.filter || latest.slice !== draft.edited.slice)
+      throw Error('The view filter changed. Review the latest data and ask again.')
+    const results = viewResults(p, latest.filter, latest.sort)
+    const items = sliceItems(results, p.fields, latest.slice, slice)
+    const rows = viewRows(p, latest, items, expanded, collapsed)
+    const fresh = buildAIContext(p, latest, rows.visibleItems, selected, true, rows.table?.order)
+    const currentAxes = axesFor(p, latest)
     for (const {id, field, before} of targets) {
       const item = getItem(p, id)
       const fields = p.fields.filter((f) => f.name === field.name)
       if (
-        item.archived ||
-        item.kind === 'Redacted' ||
+        !fresh.itemIds.includes(id) ||
+        !fresh.fields.some((f) => f.id === field.id) ||
         fields.length !== 1 ||
         snapshot(item, fields[0], currentAxes) !== before
       )

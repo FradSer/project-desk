@@ -1,7 +1,21 @@
-import {groupItems} from './filters'
+import {displayValues, filterItems, groupItems, sortItems} from './filters'
 import {groupValue} from './grouping'
 import type {Field, Item, Project, View} from './model'
 import {columnField, distinct, editable, groupedHierarchy, pickFields} from './project'
+
+export function viewResults(p: Project, filter: string, sort: View['sort'], archive = false) {
+  const current = p.items.filter((i) => i.archived === archive)
+  const matches = filterItems(current, filter, p.fields, p.viewer.login)
+  return archive ? matches : sortItems(matches, sort, p.fields)
+}
+
+export function sliceItems(items: Item[], fields: Field[], by?: string, slice?: string) {
+  if (!by || slice === undefined) return items
+  return items.filter((i) => {
+    const values = displayValues(i, by, fields)
+    return slice === '' ? !values.length : values.includes(slice)
+  })
+}
 
 export function boardRows(p: Project, view: View, items: Item[], moving?: Item) {
   const column = columnField(p, view)

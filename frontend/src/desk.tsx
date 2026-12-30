@@ -12,9 +12,16 @@ import {
   type LocalView,
   type ViewDraft,
 } from './project'
-import {displayValues, exportTSV, filterItems, sortItems} from './filters'
-import {viewRows} from './viewRows'
-import {changeMembership, editContent, getItem, renameField, updateFieldViews, type AddContext} from './actions'
+import {exportTSV} from './filters'
+import {sliceItems, viewResults, viewRows} from './viewRows'
+import {
+  changeMembership,
+  editContent,
+  getItem,
+  renameField,
+  updateFieldViews,
+  type AddContext,
+} from './actions'
 import {Desktop} from './mygo'
 import {aiSession} from './aiSettings'
 import * as api from './githubWrite'
@@ -61,18 +68,11 @@ export function useDeskState() {
   const view = useMemo(() => mergeView(original, draft), [original, draft])
   const dirty = JSON.stringify(view) !== JSON.stringify(original)
   const filter = archive ? archiveFilter : view.filter
-  const results = useMemo(() => {
-    const current = p.items.filter((i) => i.archived === archive)
-    const matches = filterItems(current, filter, p.fields, p.viewer.login)
-    return archive ? matches : sortItems(matches, view.sort, p.fields)
-  }, [p, archive, filter, view.sort])
-  const items = useMemo(() => {
-    if (archive || !view.slice || slice === undefined) return results
-    return results.filter((i) => {
-      const a = displayValues(i, view.slice!, p.fields)
-      return slice === '' ? !a.length : a.includes(slice)
-    })
-  }, [results, archive, slice, view.slice, p.fields])
+  const results = useMemo(() => viewResults(p, filter, view.sort, archive), [p, archive, filter, view.sort])
+  const items = useMemo(
+    () => (archive ? results : sliceItems(results, p.fields, view.slice, slice)),
+    [results, archive, slice, view.slice, p.fields],
+  )
 
   // Match the lifetime of the keyed view, including the table shared with the archive.
   const layout = archive ? 'TABLE_LAYOUT' : page === 'project' ? view.layout : ''

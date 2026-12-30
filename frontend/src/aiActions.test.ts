@@ -4,6 +4,7 @@ import {buildAIContext} from './aiContext'
 import * as bridge from './bridge'
 import {sample} from './demo'
 import {PartialWriteError} from './githubWrite'
+import type {View} from './model'
 import {roadmapDates} from './roadmapDates'
 
 afterEach(() => mock.restore())
@@ -42,6 +43,27 @@ test('AI plans bind to the displayed rows and show every change before applying 
   expect(a.values.points).toBe(0)
   expect(p.items.at(-1)).toMatchObject({kind: 'DraftIssue', title: 'Prepare release notes'})
   expect(p.items.at(-1)?.values.priority).toBeUndefined()
+})
+
+test('review shows the selected table position while applying the corresponding snapshot row', async () => {
+  const p = sample()
+  const view = p.views[0]
+  const selected = [p.items[1].id, p.items[3].id]
+  const scope = buildAIContext(
+    p,
+    view,
+    p.items,
+    selected,
+    true,
+    p.items.map((i) => i.id),
+  )
+  const changes = {updates: [{row: 1, field: 'Status', value: 'Done'}], drafts: []}
+  const proposal = planChanges(p, view, scope, changes, {selected})
+  expect(proposal.summary[0].detail).toContain('Table row 2 · OrbitLab/orbit-desktop#103')
+  const before = structuredClone(p.items[3])
+  await proposal.edit(p, false)
+  expect(p.items[1].values.status).toBe('done')
+  expect(p.items[3]).toEqual(before)
 })
 
 test('AI accepts real dates and iteration names and rejects invalid or ambiguous choices', async () => {
@@ -168,7 +190,9 @@ test('AI refuses out-of-scope edits, duplicates, empty drafts and unsupported fi
   expect(() => propose([first, {...first, value: 'Todo'}])).toThrow()
   expect(() => propose([], [{title: '  ', body: 'Body'}])).toThrow()
   expect(() => propose([], [...changes.drafts, ...changes.drafts])).toThrow()
-  expect(() => propose([], [{title: p.items.find((i) => i.kind === 'DraftIssue')!.title, body: ''}])).toThrow()
+  expect(() =>
+    propose([], [{title: p.items.find((i) => i.kind === 'DraftIssue')!.title, body: ''}]),
+  ).toThrow()
   const drafts = Array.from({length: 19}, (_, i) => ({title: String(i), body: ''}))
   expect(() => propose(changes.updates, drafts)).toThrow()
   expect(propose([first], drafts).summary).toHaveLength(20)
@@ -207,6 +231,105 @@ test('AI preflights the last update and draft before the first write even after 
     await expect(Promise.resolve(plan.edit(next, true))).rejects.toThrow()
   }
   expect(send).not.toHaveBeenCalled()
+})
+
+test('refresh rejects a row outside the reviewed filter, a hidden field or a deleted view before any write', async () => {
+  const {p, view, a, b} = example()
+  p.views[0].filter = view.filter
+  const scope = buildAIContext(p, view, [b, a], [])
+  const {edit} = planChanges(p, view, scope, {
+    updates: [1, 2].map((row) => ({row, field: 'Status', value: 'Done'})),
+    drafts: [{title: 'New draft', body: ''}],
+  })
+  const send = spyOn(bridge, 'graphql').mockRejectedValue(Error('Unexpected write'))
+  for (const change of [
+    (q: typeof p) => (q.items[0].values.priority = 'low'),
+    (q: typeof p) => {
+      q.items[0].values.priority = 'low'
+      q.views[0].filter = ''
+    },
+    (q: typeof p) => (q.views[0].fields = q.views[0].fields.filter((name) => name !== 'Status')),
+    (q: typeof p) => q.views.shift(),
+  ]) {
+    const fresh = structuredClone(p)
+    change(fresh)
+    await expect(Promise.resolve(edit(fresh, true))).rejects.toThrow()
+  }
+  expect(send).not.toHaveBeenCalled()
+})
+
+test('revalidation uses the approved selection, unsaved view, active slice and expanded parent', async () => {
+  const p = sample()
+  const [base] = p.views
+  base.fields = ['Title']
+  base.filter = 'priority:Low'
+  const view = {...base, fields: ['Title', 'Status'], filter: 'is:open', slice: 'Priority'}
+  const child = p.items[20]
+  const selected = [child.id]
+  const expanded = new Set([child.parent!.id])
+  // Without the selection this earlier item would exhaust the shared data budget.
+  p.items[0].title = 'x'.repeat(24_000)
+  const scope = buildAIContext(p, view, p.items, selected)
+  const changes = {updates: [{row: 1, field: 'Status', value: 'Done'}], drafts: []}
+  const {edit} = planChanges(p, view, scope, changes, {selected, expanded, slice: 'High'})
+  selected.length = 0
+  expanded.clear()
+  const send = spyOn(bridge, 'graphql').mockResolvedValue({updateProjectV2ItemFieldValue: {}})
+  const outside = structuredClone(p)
+  outside.items[20].values.priority = 'low'
+  await expect(Promise.resolve(edit(outside, true))).rejects.toThrow('changed')
+  const folded = structuredClone(p)
+  folded.items[20].parent!.id = p.items[1].contentId
+  await expect(Promise.resolve(edit(folded, true))).rejects.toThrow('changed')
+  expect(send).not.toHaveBeenCalled()
+  const fresh = structuredClone(p)
+  fresh.items.reverse()
+  await edit(fresh, true)
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(send.mock.calls[0][1]?.input).toMatchObject({itemId: child.id, fieldId: 'status'})
+  expect(fresh.views[0]).toEqual(base)
+})
+
+test('hidden board columns and collapsed table or roadmap groups remove targets from the refreshed scope', async () => {
+  const p = sample()
+  p.items[0].values.start = '2027-01-01'
+  p.items[0].values.target = '2027-01-02'
+  const send = spyOn(bridge, 'graphql').mockRejectedValue(Error('Unexpected write'))
+  for (const [view, group, field, value] of [
+    [{...p.views[0], group: 'Status'}, 'Done', 'Priority', 'Low'],
+    [{...p.views[1], hidden: ['Done']}, '', 'Priority', 'Low'],
+    [{...p.views[3], group: 'Status'}, 'status/Done', 'Target date', '2027-01-03'],
+  ] satisfies [View, string, string, string][]) {
+    const scope = buildAIContext(p, view, [p.items[0]], [])
+    const changes = {updates: [{row: 1, field, value}], drafts: []}
+    const {edit} = planChanges(p, view, scope, changes, {collapsed: new Set([group])})
+    const fresh = structuredClone(p)
+    fresh.items[0].values.status = 'done'
+    await expect(Promise.resolve(edit(fresh, true))).rejects.toThrow('changed')
+  }
+  expect(send).not.toHaveBeenCalled()
+})
+
+test('the entire approved batch passes preflight before its own edits can change the filter', async () => {
+  const {p, view, a, b} = example()
+  const scope = buildAIContext(p, view, [a, b], [])
+  const {edit} = planChanges(p, view, scope, {
+    updates: [
+      {row: 1, field: 'Priority', value: 'Low'},
+      {row: 1, field: 'Status', value: 'Done'},
+      {row: 2, field: 'Estimate', value: '0'},
+    ],
+    drafts: [],
+  })
+  const send = spyOn(bridge, 'graphql').mockResolvedValue({updateProjectV2ItemFieldValue: {}})
+  const fresh = structuredClone(p)
+  fresh.items.reverse()
+  await edit(fresh, true)
+  expect(send.mock.calls.map(([, variables]) => variables?.input)).toEqual([
+    {projectId: p.id, itemId: a.id, fieldId: 'priority', value: {singleSelectOptionId: 'low'}},
+    {projectId: p.id, itemId: a.id, fieldId: 'status', value: {singleSelectOptionId: 'done'}},
+    {projectId: p.id, itemId: b.id, fieldId: 'points', value: {number: 0}},
+  ])
 })
 
 test('AI drafts use a single project API call without inheriting the view filter', async () => {

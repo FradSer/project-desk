@@ -21,6 +21,8 @@ type Thread = Summary & {
 const prefix = 'desk:ai:chats:'
 const empty = (): Thread => ({id: localId(), title: ''})
 type Session = {scope: string; ready: Promise<AIChat>}
+// A workspace can remount while Pi is still committing the previous writer's cancellation.
+const closing = new Map<string, Promise<void>>()
 
 function initial(key: string): Thread[] {
   const saved = aiSession()?.keepChat ? stored<Summary[]>(key, []) : []
@@ -28,13 +30,25 @@ function initial(key: string): Thread[] {
 }
 
 async function erase(id: string) {
+  await closing.get(id)
   const {IndexedDbStorage} = await import('@earendil-works/pi-durable/storage/indexeddb')
   await IndexedDbStorage.delete(prefix + id)
 }
 
 // Keep Pi sessions alive while minimized. A thread owns one harness and one cancellation signal.
 export function useThreads(visible: boolean) {
-  const {base, p, view, visibleItems: items, selected, setNotice} = useDesk()
+  const {
+    base,
+    p,
+    view,
+    visibleItems: items,
+    selected,
+    slice,
+    expanded,
+    collapsed,
+    table,
+    setNotice,
+  } = useDesk()
   const key = prefix + base
   const config = aiSession()
   const [threads, setThreads] = useState(() => initial(key))
@@ -46,13 +60,21 @@ export function useThreads(visible: boolean) {
   viewing.current = visible ? id : ''
   const canManage = !!config?.tools && p.canUpdate
   const context = useMemo(
-    () => (visible ? buildAIContext(p, view, items, selected, canManage) : undefined),
-    [visible, p, view, items, selected, canManage],
+    () => (visible ? buildAIContext(p, view, items, selected, canManage, table?.order) : undefined),
+    [visible, p, view, items, selected, canManage, table?.order],
   )
   const scope = useMemo(
     () =>
       context &&
-      JSON.stringify([base, view.id, context.itemIds, context.text, canManage, config?.baseURL, config?.model]),
+      JSON.stringify([
+        base,
+        view.id,
+        context.itemIds,
+        context.text,
+        canManage,
+        config?.baseURL,
+        config?.model,
+      ]),
     [context, base, view.id, canManage, config],
   )
   const stale = thread.readOnly || (!!thread.scope && thread.scope !== scope)
@@ -78,7 +100,7 @@ export function useThreads(visible: boolean) {
     if (!session) {
       if (!config || !context || !scope) throw Error('Open AI settings first.')
       const selection = JSON.stringify([base, view.id, context.itemIds])
-      const ready = import('./aiChat').then(({openChat}) =>
+      const ready = Promise.all([import('./aiChat'), closing.get(id)]).then(([{openChat}]) =>
         openChat(config, context.text, prefix + id, canManage, selection),
       )
       // A minimized chat can reopen on another selection while Pi is still loading.
@@ -113,9 +135,18 @@ export function useThreads(visible: boolean) {
   async function release(target: string) {
     requests.get(target)?.abort()
     const session = sessions.get(target)
+    if (!session) return closing.get(target)
     sessions.delete(target)
-    const chat = await session?.ready.catch(() => undefined)
-    await chat?.close()
+    const done = session.ready.then(
+      (chat) => chat.close(),
+      () => {},
+    )
+    closing.set(target, done)
+    try {
+      await done
+    } finally {
+      if (closing.get(target) === done) closing.delete(target)
+    }
   }
   const closeAll = () => Promise.all([...sessions.keys()].map(release))
   useEffect(
@@ -205,13 +236,15 @@ export function useThreads(visible: boolean) {
         (partial) => update({partial}),
         controller.signal,
         (changes) => {
-          review = planChanges(p, view, context, changes)
+          review = planChanges(p, view, context, changes, {selected, slice, expanded, collapsed})
         },
       )
       if (review && !controller.signal.aborted) update({review})
     } catch (e) {
       if (!chat) sessions.delete(id)
-      const error = chat ? message(e) : 'Could not open AI chat. Check your settings or turn off local history.'
+      const error = chat
+        ? message(e)
+        : 'Could not open AI chat. Check your settings or turn off local history.'
       update({question: q, error: controller.signal.aborted ? 'Stopped.' : error})
     } finally {
       requests.delete(id)
