@@ -26,19 +26,156 @@ function chunk(text: string, stop = false) {
   )
 }
 
-async function setup(handle: (r: Request) => Promise<Response> | Response, tools = false) {
+async function setup(handle: (r: Request) => Promise<Response> | Response, tools = false, keepChat = false) {
   spyOn(project, 'remember').mockImplementation(() => {})
   const server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: handle})
   const baseURL = server.url.origin + '/custom/v1'
-  await configureAI({...settings, baseURL}, 'fixture-key')
-  const chat = await openChat({...settings, baseURL}, snapshot, 'test', tools)
+  const config = {...settings, baseURL, keepChat}
+  const database = 'test-' + crypto.randomUUID()
+  await configureAI(config, 'fixture-key')
+  const open = () => openChat(config, snapshot, database, tools)
+  let chat = await open()
   return {
-    chat,
+    get chat() {
+      return chat
+    },
+    async reopen() {
+      await chat.close()
+      chat = await open()
+    },
     close: async () => {
       await chat.close()
+      if (keepChat) indexedDB.deleteDatabase(database)
       await server.stop(true)
     },
   }
+}
+
+function stream(data: unknown) {
+  return new Response('data: ' + JSON.stringify({choices: [data]}) + '\n\ndata: [DONE]\n\n', {
+    headers: {'Content-Type': 'text/event-stream'},
+  })
+}
+
+for (const reason of ['length', 'stop']) {
+  test(
+    'retry makes one new request after ' + (reason === 'length' ? 'truncated text' : 'blank text'),
+    async () => {
+      let calls = 0
+      const app = await setup(
+        () => {
+          if (++calls === 1)
+            return stream({
+              index: 0,
+              delta: {content: reason === 'length' ? 'Partial' : ' '},
+              finish_reason: reason,
+            })
+          return stream({index: 0, delta: {content: 'Complete'}, finish_reason: 'stop'})
+        },
+        false,
+        true,
+      )
+      const ask = () => app.chat.ask(question, () => {}, new AbortController().signal)
+      try {
+        await expect(ask()).rejects.toThrow(reason === 'length' ? 'cut off' : 'No complete answer')
+        expect(calls).toBe(1)
+        if (reason === 'length') await app.reopen()
+        await ask()
+        expect(calls).toBe(2)
+        await app.reopen()
+        expect(app.chat.history.map((line) => line.text)).toEqual([question, 'Complete'])
+      } finally {
+        await app.close()
+      }
+    },
+  )
+}
+
+test('closing a streaming chat waits for cancellation before reopening the same history', async () => {
+  const controller = new AbortController()
+  let calls = 0
+  const app = await setup(
+    (request) => {
+      if (++calls > 1) return stream({index: 0, delta: {content: 'Resumed'}, finish_reason: 'stop'})
+      return new Response(
+        new ReadableStream({
+          start(out) {
+            out.enqueue(new TextEncoder().encode(chunk('Partial')))
+            request.signal.addEventListener('abort', () => out.close())
+          },
+        }),
+        {headers: {'Content-Type': 'text/event-stream'}},
+      )
+    },
+    false,
+    true,
+  )
+  try {
+    let closing: Promise<void> | undefined
+    const ask = app.chat.ask(
+      question,
+      (text) => {
+        if (!text || controller.signal.aborted) return
+        controller.abort()
+        closing = app.reopen()
+      },
+      controller.signal,
+    )
+    await expect(ask).rejects.toThrow()
+    expect(closing).toBeDefined()
+    await closing
+    expect(app.chat.readOnly).toBeFalse()
+    expect(calls).toBe(1)
+    await app.chat.ask(question, () => {}, new AbortController().signal)
+    expect(app.chat.history.map((line) => line.text)).toEqual([question, 'Resumed'])
+  } finally {
+    await app.close()
+  }
+})
+
+for (const count of [1, 2]) {
+  test(
+    'rejected calls never produce a successful tool result or review in saved history, count=' + count,
+    async () => {
+      const requests: string[] = []
+      const app = await setup(
+        async (request) => {
+          requests.push(await request.text())
+          if (requests.length > 1) return stream({index: 0, delta: {content: 'OK'}, finish_reason: 'stop'})
+          const tool_calls = Array.from({length: count}, (_, index) => ({
+            id: 'call_' + index,
+            index,
+            type: 'function',
+            function: {
+              name: 'propose_project_changes',
+              arguments: JSON.stringify({updates: [{row: 2, field: 'Status', value: 'Todo'}], drafts: []}),
+            },
+          }))
+          return stream({index: 0, delta: {tool_calls}, finish_reason: 'tool_calls'})
+        },
+        true,
+        true,
+      )
+      try {
+        const validate = mock(() => {
+          throw Error('Local validation failure')
+        })
+        const {signal} = new AbortController()
+        await expect(app.chat.ask(question, () => {}, signal, validate)).rejects.toThrow(
+          count === 1 ? 'Local validation failure' : 'invalid change',
+        )
+        expect(validate).toHaveBeenCalledTimes(count === 1 ? 1 : 0)
+        expect(app.chat.history).toEqual([{role: 'user', text: question}])
+        await app.reopen()
+        expect(app.chat.history).toEqual([{role: 'user', text: question}])
+        await app.chat.ask('Why?', () => {}, signal)
+        expect(requests[1]).not.toContain('Local validation failure')
+        expect(requests[1]).not.toContain('Submitted one batch for review')
+      } finally {
+        await app.close()
+      }
+    },
+  )
 }
 
 test('Pi Durable streams the configured model and retains context for a follow-up', async () => {

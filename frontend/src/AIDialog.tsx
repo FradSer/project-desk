@@ -1,5 +1,13 @@
 import {useRef, useState} from 'react'
-import {aiSession, configureAI, disconnectAI, savedAI, type AISettings} from './aiSettings'
+import {
+  aiSession,
+  canReuseAIKey,
+  configureAI,
+  disconnectAI,
+  savedAI,
+  type AISettings,
+  type ResetAI,
+} from './aiSettings'
 import type {planChanges} from './aiActions'
 import {useDesk} from './desk'
 import {message} from './project'
@@ -7,26 +15,23 @@ import {Submit} from './ui'
 
 type Close = {close: () => void}
 
-type Reset = (forget: boolean) => Promise<void>
-
 export function AISettingsDialog({
   close,
   reset,
   setup,
   busy,
-}: Close & {reset: Reset; setup: boolean; busy: boolean}) {
+}: Close & {reset: ResetAI; setup: boolean; busy: boolean}) {
   const url = useRef<HTMLInputElement>(null)
   const previous = savedAI()
   const [config, setConfig] = useState<AISettings>(savedAI)
   const key = useRef<HTMLInputElement>(null)
   const current = aiSession()
-  const reuse = current?.hasKey && current.baseURL === config.baseURL.trim()
+  const reuse = canReuseAIKey(config.baseURL)
   const {handle, setNotice, setAIOpen, prompt} = useDesk()
   function disconnect() {
     const clear = async () => {
-      await disconnectAI()
+      await disconnectAI(reset)
       setAIOpen(false)
-      await reset(previous.keepChat)
       setNotice('AI disconnected')
     }
     if (previous.keepChat) {
@@ -45,15 +50,7 @@ export function AISettingsDialog({
     }
   }
   async function save() {
-    await configureAI(config, key.current?.value || '')
-    if (
-      !current ||
-      current.baseURL !== aiSession()?.baseURL ||
-      current.model !== aiSession()?.model ||
-      current.tools !== config.tools ||
-      current.keepChat !== config.keepChat
-    )
-      await reset(previous.keepChat && !config.keepChat)
+    await configureAI(config, key.current?.value || '', reset)
     if (setup) setAIOpen(true)
     else setNotice('AI settings saved')
   }
@@ -137,9 +134,11 @@ export function AISettingsDialog({
 export function AIReviewDialog({
   close,
   plan,
+  stale,
   done,
 }: Close & {
   plan: ReturnType<typeof planChanges>
+  stale: boolean
   done: (error?: string) => void
 }) {
   const {p, live, writing, commit, setNotice} = useDesk()
@@ -159,14 +158,16 @@ export function AIReviewDialog({
       label={live ? 'Apply to GitHub' : 'Apply locally'}
       wide
       initialFocusRef="cancel"
-      disabled={!p.canUpdate || writing}
+      disabled={stale || !p.canUpdate || writing}
       close={close}
       submit={apply}
     >
       <p className="promptCopy">
-        {live
-          ? 'This will update ' + p.owner + '/' + p.title + ' on GitHub.'
-          : 'These changes apply only to the local sample.'}
+        {stale
+          ? 'The shared project data changed. Close this review and ask again with the current items.'
+          : live
+            ? 'This will update ' + p.owner + '/' + p.title + ' on GitHub.'
+            : 'These changes apply only to the local sample.'}
       </p>
       {plan.summary.map(({detail}, index) => (
         <div className="pp-section promptCopy" key={index}>

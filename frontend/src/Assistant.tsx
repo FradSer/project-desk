@@ -104,7 +104,7 @@ function Transcript({chat}: {chat: Chat}) {
                 Review comment
               </Button>
             )}
-            {p.canUpdate && !p.template && (
+            {!stale && p.canUpdate && !p.template && (
               <Button size="small" onClick={() => setModal({type: 'update', draft: reply})}>
                 Review status update
               </Button>
@@ -348,6 +348,7 @@ export function Assistant() {
       {modal?.type === 'aiReview' && thread.review && (
         <AIReviewDialog
           close={close}
+          stale={!!stale}
           plan={thread.review}
           done={(error) => {
             update({error, review: undefined})

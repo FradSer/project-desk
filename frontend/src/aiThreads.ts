@@ -60,22 +60,18 @@ export function useThreads(visible: boolean) {
     !stale && selected.length === 1 && context?.count === 1
       ? items.find((item) => item.id === context.itemIds[0])
       : undefined
-  const loading = !!thread.title && !thread.lines && !thread.pending && !thread.error
+  const recheck = thread.readOnly && thread.scope !== scope
+  const loading = !!thread.title && (!thread.lines || recheck) && !thread.pending && !thread.error
 
   function update(change: Partial<Thread>) {
     setThreads((list) => list.map((t) => (t.id === id ? {...t, ...change} : t)))
   }
 
-  const index = JSON.stringify(threads.filter((t) => t.title).map(({id, title}) => ({id, title})))
-  useEffect(() => {
+  function saveIndex(list: Thread[]) {
     if (!config?.keepChat) return
-    try {
-      if (index === '[]') localStorage.removeItem(key)
-      else localStorage.setItem(key, index)
-    } catch {
-      setNotice('Could not save the chat list on this device.')
-    }
-  }, [key, config?.keepChat, index])
+    const saved = list.filter((t) => t.title).map(({id, title}) => ({id, title}))
+    remember(key, saved.length ? saved : undefined)
+  }
 
   function connect() {
     let session = sessions.get(id)
@@ -95,15 +91,24 @@ export function useThreads(visible: boolean) {
   useEffect(() => {
     if (!visible || !loading || !config) return
     const session = connect()
+    let disposed = false
     session.ready
-      .then((chat) => {
+      .then(async (chat) => {
+        // A saved thread may first open on a different view. Recheck when the user returns.
+        if (disposed) return
+        if (chat.readOnly) await release(id)
+        if (disposed) return
         update({lines: [...chat.history], readOnly: chat.readOnly, scope: session.scope})
       })
       .catch(() => {
+        if (disposed) return
         sessions.delete(id)
         update({error: 'Could not open this chat. Try a new chat or check AI settings.', readOnly: true})
       })
-  }, [visible, id, loading, config])
+    return () => {
+      disposed = true
+    }
+  }, [visible, id, loading, config, scope, thread.scope])
 
   async function release(target: string) {
     requests.get(target)?.abort()
@@ -132,15 +137,24 @@ export function useThreads(visible: boolean) {
     choose(next.id)
   }
   async function remove(target: string) {
-    await release(target)
-    if (config?.keepChat) await erase(target)
-    const next = threads.find((t) => t.id !== target) ?? empty()
-    setThreads((list) => (list.length === 1 ? [next] : list.filter((t) => t.id !== target)))
-    if (target === id) choose(next.id)
+    const remaining = threads.filter((t) => t.id !== target)
+    if (!remaining.length) remaining.push(empty())
+    saveIndex(remaining)
+    try {
+      await release(target)
+      if (config?.keepChat) await erase(target)
+    } catch (error) {
+      saveIndex(threads)
+      throw error
+    }
+    setThreads((list) => (list.length === 1 ? remaining : list.filter((t) => t.id !== target)))
+    if (target === id) choose(remaining[0].id)
   }
-  async function reset(forget: boolean) {
-    await closeAll()
-    if (forget) {
+  async function reset(forget: boolean, apply: () => Promise<void>) {
+    if (!forget) await apply()
+    try {
+      await closeAll()
+      if (!forget) return
       const keys = Object.keys(localStorage).filter((k) => k.startsWith(prefix))
       const ids = new Set(keys.flatMap((name) => stored<Summary[]>(name, []).map((t) => t.id)))
       // A failed localStorage write must not leave an unlisted chat behind.
@@ -150,22 +164,32 @@ export function useThreads(visible: boolean) {
       }
       for (const id of ids) await erase(id)
       for (const name of keys) remember(name, undefined)
+      await apply()
+    } finally {
+      const list = initial(key)
+      setThreads(list)
+      choose(list[0].id)
     }
-    const list = initial(key)
-    setThreads(list)
-    choose(list[0].id)
   }
 
   async function ask(skill?: string) {
     const q = thread.question?.trim()
     if (!q || !context || loading || stale || requests.has(id)) return
-    const controller = new AbortController()
-    requests.set(id, controller)
     const title = thread.title || skill || q.slice(0, 80)
-    setThreads((list) => [
+    const next = (list: Thread[]) => [
       {...thread, title, pending: q, question: '', partial: '', error: '', review: undefined, scope},
       ...list.filter((t) => t.id !== id),
-    ])
+    ]
+    // Reserve the index entry before Pi can persist project data in a separate database.
+    try {
+      saveIndex(next(threads))
+    } catch {
+      update({error: 'Could not save the chat list. Free space or turn off local history to continue.'})
+      return
+    }
+    const controller = new AbortController()
+    requests.set(id, controller)
+    setThreads(next)
     let chat: AIChat | undefined
     try {
       const session = connect()
@@ -175,8 +199,16 @@ export function useThreads(visible: boolean) {
       }
       chat = await session.ready
       controller.signal.throwIfAborted()
-      const changes = await chat.ask(q, (partial) => update({partial}), controller.signal)
-      if (changes && !controller.signal.aborted) update({review: planChanges(p, view, context, changes)})
+      let review: Thread['review']
+      await chat.ask(
+        q,
+        (partial) => update({partial}),
+        controller.signal,
+        (changes) => {
+          review = planChanges(p, view, context, changes)
+        },
+      )
+      if (review && !controller.signal.aborted) update({review})
     } catch (e) {
       if (!chat) sessions.delete(id)
       const error = chat ? message(e) : 'Could not open AI chat. Check your settings or turn off local history.'

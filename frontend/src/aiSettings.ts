@@ -4,10 +4,26 @@ import {Desktop} from './mygo'
 import {remember, stored} from './project'
 
 export type AISettings = {baseURL: string; model: string; keepChat: boolean; tools: boolean}
+export type ResetAI = (forget: boolean, apply: () => Promise<void>) => Promise<void>
 const settingsKey = 'desk:ai'
 const defaults: AISettings = {baseURL: 'https://api.openai.com/v1', model: '', keepChat: false, tools: true}
 let session: (AISettings & {hasKey: boolean}) | undefined
 let browserKey = ''
+let changing = false
+let releaseHistory: (() => void) | undefined
+
+// Each saved chat has one Pi writer. The list and the delete-all action are shared across
+// projects, so tabs must agree on one owner for the lifetime of a history-enabled session.
+function reserveHistory(locks: LockManager) {
+  return new Promise<() => void>((ready, reject) => {
+    locks
+      .request('desk:ai:chats', {ifAvailable: true}, (lock) => {
+        if (!lock) throw Error('Saved chats are open in another window. Close that window and try again.')
+        return new Promise<void>((release) => ready(release))
+      })
+      .catch(reject)
+  })
+}
 
 export const aiSession = () => session
 export const savedAI = () => session ?? stored(settingsKey, defaults)
@@ -27,27 +43,72 @@ export function aiBaseURL(input: string) {
   return url.href.replace(/\/+$/, '').replace(/\/chat\/completions$/, '')
 }
 
-export async function configureAI(input: AISettings, key: string) {
+export function canReuseAIKey(input: string) {
+  try {
+    return !!session?.hasKey && session.baseURL === aiBaseURL(input)
+  } catch {
+    return false
+  }
+}
+
+export async function configureAI(input: AISettings, key: string, reset?: ResetAI) {
   const baseURL = aiBaseURL(input.baseURL)
   const model = input.model.trim()
   if (!model || /[\r\n]/.test(model)) throw Error('Enter a model ID.')
   key = key.trim()
   if (key.length > 4096 || /[^!-~]/.test(key)) throw Error('Invalid API key format.')
-  const keepKey = !!session?.hasKey && session.baseURL === baseURL && !key
-  if (!keepKey) {
-    if (isMyGo()) await Desktop.configureAI(baseURL, key)
-    else browserKey = key
-  }
   const settings = {baseURL, model, keepChat: input.keepChat, tools: input.tools}
-  session = {...settings, hasKey: keepKey || !!key}
-  remember(settingsKey, settings)
+  await changeAI(settings, key, reset)
 }
 
-export async function disconnectAI() {
-  if (isMyGo()) await Desktop.configureAI('', '')
-  session = undefined
-  browserKey = ''
-  remember(settingsKey, undefined)
+export function disconnectAI(reset?: ResetAI) {
+  return changeAI(undefined, '', reset)
+}
+
+async function changeAI(settings: AISettings | undefined, key: string, reset?: ResetAI) {
+  if (changing) throw Error('Wait for the current AI settings change to finish.')
+  const previous = stored<AISettings | undefined>(settingsKey, undefined)
+  const forget = !!(session ?? previous)?.keepChat && !settings?.keepChat
+  const keepKey = !!session?.hasKey && session.baseURL === settings?.baseURL && !key
+  const changed =
+    !session ||
+    !settings ||
+    session.baseURL !== settings.baseURL ||
+    session.model !== settings.model ||
+    session.tools !== settings.tools ||
+    session.keepChat !== settings.keepChat
+
+  // Publish the replacement session only after cleanup, storage and the bridge succeed.
+  let applied = false
+  async function apply() {
+    if (!keepKey) {
+      if (isMyGo()) await Desktop.configureAI(settings?.baseURL ?? '', key)
+      else browserKey = key
+    }
+    session = settings && {...settings, hasKey: keepKey || !!key}
+    applied = true
+  }
+  changing = true
+  try {
+    const locks = globalThis.navigator?.locks
+    if (locks && !releaseHistory && (settings?.keepChat || previous?.keepChat || forget))
+      releaseHistory = await reserveHistory(locks)
+    // Detect unavailable settings storage before deleting any saved data.
+    if (changed) remember(settingsKey, settings)
+    try {
+      if (changed && reset) await reset(forget, apply)
+      else await apply()
+    } catch (error) {
+      if (changed && !applied) remember(settingsKey, previous)
+      throw error
+    }
+  } finally {
+    if (!session?.keepChat) {
+      releaseHistory?.()
+      releaseHistory = undefined
+    }
+    changing = false
+  }
 }
 
 // Pi supplies the request body and cancellation signal. Keep authentication out of

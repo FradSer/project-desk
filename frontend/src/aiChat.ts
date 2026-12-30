@@ -6,7 +6,9 @@ import {
   createRegistry,
   defineExtension,
   defineTool,
+  GenerationTask,
   Harness,
+  hook,
   MemoryStorage,
   type LiveState,
 } from '@earendil-works/pi-durable'
@@ -16,9 +18,11 @@ import instructions from '../../skills/github-projects/SKILL.md?raw'
 import type {ProjectChanges} from './aiActions'
 import {chatRequest, type AISettings} from './aiSettings'
 
-const proposed = 'Prepared changes for review.'
+const proposed = 'Submitted one batch for review. Only the user can apply it.'
+const proposalLine = {role: 'proposal', text: 'Proposed project changes.'} as const
 // Tool calls can only stage typed data. Only the review dialog can run a project edit.
 function projectTools(stage: (changes: ProjectChanges) => void) {
+  let multiple = false
   const change = defineTool({
     name: 'propose_project_changes',
     description:
@@ -38,11 +42,22 @@ function projectTools(stage: (changes: ProjectChanges) => void) {
       }),
     }),
     execute: async (changes) => {
+      if (multiple) throw Error('Submit a single batch. No changes were staged.')
       stage(changes)
       return {output: [{type: 'text', text: proposed}], control: {terminate: true}}
     },
   })
-  return defineExtension({name: 'github-projects', tools: [change]})
+  return defineExtension({
+    name: 'github-projects',
+    tools: [change],
+    hooks: [
+      hook(GenerationTask, {
+        afterResponse(message) {
+          multiple = message.content.filter((part) => part.type === 'toolCall').length > 1
+        },
+      }),
+    ],
+  })
 }
 
 export type ChatLine = {role: 'user' | 'assistant' | 'proposal'; text: string}
@@ -53,6 +68,7 @@ export type AIChat = {
     question: string,
     partial: (text: string) => void,
     signal: AbortSignal,
+    validate?: (changes: ProjectChanges) => void,
   ) => Promise<ProjectChanges | undefined>
   close: () => Promise<void>
 }
@@ -123,8 +139,14 @@ export async function openChat(
   )
 
   const registry = createRegistry()
-  const proposals: ProjectChanges[] = []
-  if (canManage) registry.install(projectTools((changes) => proposals.push(changes)))
+  let stage: ((changes: ProjectChanges) => void) | undefined
+  if (canManage)
+    registry.install(
+      projectTools((changes) => {
+        if (!stage) throw Error('There is no active request for this change.')
+        stage(changes)
+      }),
+    )
   const storage = keepChat ? await IndexedDbStorage.open(database) : new MemoryStorage()
   const harness = await Harness.open(
     storage,
@@ -160,14 +182,17 @@ export async function openChat(
         )
           readOnly = true
         const text = typeof content === 'string' ? content : textOf(content.slice(-1))
-        history.push({role: 'user', text})
+        if (entry.kind !== 'desk.retry') history.push({role: 'user', text})
       }
-      if (message?.role === 'assistant' && message.stopReason === 'stop')
-        history.push({role: 'assistant', text: textOf(message.content)})
-      if (message?.role === 'toolResult' && !message.isError) history.push({role: 'proposal', text: proposed})
+      if (message?.role === 'assistant' && message.stopReason === 'stop') {
+        const text = textOf(message.content)
+        if (text) history.push({role: 'assistant', text})
+      }
+      if (message?.role === 'toolResult' && !message.isError && textOf(message.content) === proposed)
+        history.push(proposalLine)
     }
 
-    async function ask(question: string, partial: (text: string) => void, signal: AbortSignal) {
+    const ask: AIChat['ask'] = async (question, partial, signal, validate) => {
       if (readOnly) throw Error('Start a new chat to use the current project data and AI settings.')
       // Keep relative dates current without invalidating yesterday's saved conversation.
       const now = new Date()
@@ -181,7 +206,18 @@ export async function openChat(
         ctx,
       )
       status = 0
-      proposals.length = 0
+      let proposal: ProjectChanges | undefined
+      let rejection: unknown
+      stage = (changes) => {
+        try {
+          validate?.(changes)
+          proposal = changes
+        } catch (error) {
+          // Keep local validation details out of the provider's tool transcript.
+          rejection = error
+          throw Error('Project Desk rejected the batch. No changes were staged.')
+        }
+      }
       const watch = await root.watch(ctx)
       watch.start(async (call) => {
         if (call.kind !== 'value') return
@@ -213,15 +249,23 @@ export async function openChat(
         if (!retry) history.push({role: 'user', text: question})
         signal.addEventListener('abort', stop, {once: true})
         if (signal.aborted) stop()
-        const done = await submission.wait(ctx)
+        let done = await submission.wait(ctx)
         signal.throwIfAborted()
+        // A blank or length-limited text response counts as a completed turn in Pi.
+        // In this case continue made no model request, so resubmit the input once.
+        if (retry && done.status === 'unanswered' && done.reason === 'nothing_to_answer') {
+          const again = await root.submit({type: 'input', content: question, entry: {kind: 'desk.retry'}}, ctx)
+          if (signal.aborted) stop()
+          done = await again.wait(ctx)
+          signal.throwIfAborted()
+        }
+        if (rejection) throw rejection
         if (done.status === 'unanswered' && done.reason === 'turn_limit')
           throw Error('The model proposed an invalid change. Ask for one batch using the available fields.')
         if (done.status !== 'done' || done.type === 'write') throw Error(requestError(status))
-        if (proposals.length > 1) throw Error('Ask for one batch of changes at a time.')
-        if (proposals.length) {
-          history.push({role: 'proposal', text: proposed})
-          return proposals[0]
+        if (proposal) {
+          history.push({role: 'proposal', text: 'Prepared changes for review.'})
+          return proposal
         }
         const entry = (await root.context(ctx)).entries.find((e) => e.id === done.answer)
         const answer = entry?.model?.[0]
@@ -236,7 +280,24 @@ export async function openChat(
         await watch.stop()
       }
     }
-    return {history, readOnly, ask, close: () => harness.close(ctx)}
+    let pending: ReturnType<AIChat['ask']> | undefined
+    return {
+      history,
+      readOnly,
+      ask(...args) {
+        if (pending) return Promise.reject(Error('Wait for the current answer to finish.'))
+        pending = ask(...args).finally(() => {
+          stage = undefined
+          pending = undefined
+        })
+        return pending
+      },
+      async close() {
+        // Pi must commit cancellation before closing a saved session during project switches.
+        await pending?.catch(() => {})
+        await harness.close(ctx)
+      },
+    }
   } catch (e) {
     await harness.close(ctx)
     throw e

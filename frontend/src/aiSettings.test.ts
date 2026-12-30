@@ -1,0 +1,122 @@
+import {afterEach, expect, mock, spyOn, test} from 'bun:test'
+import * as runtime from 'mygo-runtime'
+import {Desktop} from './mygo'
+import * as project from './project'
+import {aiSession, canReuseAIKey, chatRequest, configureAI, disconnectAI} from './aiSettings'
+
+const config = {baseURL: 'https://first.example/v1', model: 'demo', keepChat: true, tools: true}
+const next = {...config, baseURL: 'https://second.example/v1', tools: false}
+const reset = () => mock(async (_forget: boolean, apply: () => Promise<void>) => apply())
+
+afterEach(async () => {
+  mock.restore()
+  spyOn(project, 'remember').mockImplementation(() => {})
+  if (aiSession()) await disconnectAI()
+  mock.restore()
+})
+
+test('failed saves leave requests on the previous provider and key', async () => {
+  const save = spyOn(project, 'remember').mockImplementation(() => {})
+  const send = spyOn(globalThis, 'fetch').mockResolvedValue(new Response())
+  await configureAI(config, 'old-key')
+  save.mockImplementationOnce(() => {
+    throw Error('Storage full')
+  })
+  await expect(configureAI(next, 'new-key', reset())).rejects.toThrow('Storage full')
+  expect(aiSession()).toEqual({...config, hasKey: true})
+  await expect(chatRequest(next.baseURL, {})).rejects.toThrow('Check AI settings')
+  await chatRequest(config.baseURL, {})
+  expect(new Headers(send.mock.calls[0][1]?.headers).get('Authorization')).toBe('Bearer old-key')
+  await configureAI(next, 'new-key', reset())
+  await chatRequest(next.baseURL, {})
+  expect(new Headers(send.mock.calls[1][1]?.headers).get('Authorization')).toBe('Bearer new-key')
+})
+
+test('a rejected native configuration restores the saved settings without storing a key', async () => {
+  const save = spyOn(project, 'remember').mockImplementation(() => {})
+  spyOn(runtime, 'isMyGo').mockReturnValue(true)
+  const bind = spyOn(Desktop, 'configureAI').mockResolvedValue(undefined)
+  await configureAI(config, 'old-key')
+  spyOn(project, 'stored').mockReturnValue(config)
+  bind.mockRejectedValueOnce(Error('Not available'))
+  await expect(configureAI(next, 'new-key', reset())).rejects.toThrow('Not available')
+  expect(save.mock.calls.at(-1)).toEqual(['desk:ai', config])
+  expect(aiSession()).toEqual({...config, hasKey: true})
+})
+
+for (const action of ['disable history', 'disconnect']) {
+  test(action + ' retries deletion after either cleanup or settings storage fails', async () => {
+    const save = spyOn(project, 'remember').mockImplementation(() => {})
+    await configureAI(config, 'old-key')
+    const clear = reset()
+    const change = () =>
+      action === 'disconnect' ? disconnectAI(clear) : configureAI({...config, keepChat: false}, '', clear)
+    clear.mockRejectedValueOnce(Error('Blocked'))
+    await expect(change()).rejects.toThrow('Blocked')
+    expect(aiSession()).toEqual({...config, hasKey: true})
+    save.mockImplementationOnce(() => {
+      throw Error('Storage unavailable')
+    })
+    await expect(change()).rejects.toThrow('Storage unavailable')
+    expect(aiSession()).toEqual({...config, hasKey: true})
+    await change()
+    expect(clear.mock.calls.map(([forget]) => forget)).toEqual([true, true])
+    expect(aiSession()).toEqual(
+      action === 'disconnect' ? undefined : {...config, keepChat: false, hasKey: true},
+    )
+  })
+}
+
+test('history saved before restart must be cleared before applying new settings', async () => {
+  spyOn(project, 'stored').mockReturnValue(config)
+  const save = spyOn(project, 'remember').mockImplementation(() => {})
+  await configureAI({...next, keepChat: false}, '', async (forget, apply) => {
+    expect(forget).toBeTrue()
+    expect(save).toHaveBeenCalledWith('desk:ai', {...next, keepChat: false})
+    expect(aiSession()).toBeUndefined()
+    await expect(disconnectAI()).rejects.toThrow('Wait')
+    await apply()
+  })
+  expect(aiSession()).toEqual({...next, keepChat: false, hasKey: false})
+})
+
+test('invalid input, normalized settings and key rotation leave active chats alone', async () => {
+  spyOn(project, 'remember').mockImplementation(() => {})
+  const clear = reset()
+  await configureAI(config, 'old-key')
+  expect(canReuseAIKey(config.baseURL + '/chat/completions/')).toBeTrue()
+  expect(canReuseAIKey(next.baseURL)).toBeFalse()
+  expect(canReuseAIKey('')).toBeFalse()
+  await expect(configureAI({...config, keepChat: false, model: ''}, '', clear)).rejects.toThrow('model ID')
+  await configureAI({...config, baseURL: config.baseURL + '/'}, '', clear)
+  await configureAI(config, 'new-key', clear)
+  expect(clear).not.toHaveBeenCalled()
+})
+
+test('a second browser window cannot mutate a busy history and disconnect releases ownership', async () => {
+  const save = spyOn(project, 'remember').mockImplementation(() => {})
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'locks')
+  let available = false
+  let released = false
+  const request = mock(async (_: string, options: LockOptions, callback: LockGrantedCallback<Promise<void>>) => {
+    expect(options.ifAvailable).toBeTrue()
+    await callback(available ? {name: 'test', mode: 'exclusive'} : null)
+    released = true
+  })
+  Object.defineProperty(navigator, 'locks', {configurable: true, value: {request}})
+  try {
+    await expect(configureAI(config, 'key')).rejects.toThrow('another window')
+    expect(aiSession()).toBeUndefined()
+    expect(save).not.toHaveBeenCalled()
+    available = true
+    await configureAI(config, 'key')
+    await configureAI(next, 'different-key')
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(released).toBeFalse()
+    await disconnectAI()
+    expect(released).toBeTrue()
+  } finally {
+    if (descriptor) Object.defineProperty(navigator, 'locks', descriptor)
+    else Reflect.deleteProperty(navigator, 'locks')
+  }
+})
