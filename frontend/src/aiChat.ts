@@ -31,7 +31,10 @@ function projectTools(stage: (changes: ProjectChanges) => void) {
     parameters: obj({
       updates: arr(
         obj({
-          row: int({minimum: 1, description: 'Snapshot row, not an issue number.'}),
+          row: int({
+            minimum: 1,
+            description: 'Internal row of the record matched by tableRows or issue number.',
+          }),
           field: str({minLength: 1, description: 'Exact editableFields name.'}),
           value: str({minLength: 1, description: 'Exact option name, YYYY-MM-DD or number as text.'}),
         }),
@@ -270,7 +273,8 @@ export async function openChat(
             ctx,
           )
           await edit.wait(ctx)
-          if (answer.stopReason === 'length') throw Error('The answer was cut off. Try a more specific question.')
+          if (answer.stopReason === 'length')
+            throw Error('The answer was cut off. Try a more specific question.')
           throw Error(requestError(status))
         }
         history.push({role: 'assistant', text})

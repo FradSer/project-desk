@@ -79,7 +79,13 @@ const assigned: Item = {
   ],
   labels: [],
   issueType: {id: 'ft', name: 'Feature'},
-  parent: {id: 'P', number: 4, state: 'OPEN', title: 'Parent', url: 'https://github.com/example/tools/issues/4'},
+  parent: {
+    id: 'P',
+    number: 4,
+    state: 'OPEN',
+    title: 'Parent',
+    url: 'https://github.com/example/tools/issues/4',
+  },
   values: {s: 'w', r: 'Fix rendering', n: 12.5, i: 'b', date: '2026-03-09', a: 'x,y'},
 }
 const other: Item = {
@@ -127,6 +133,28 @@ test('free text looks for word prefixes in titles and project text fields only',
   expect(find('title:"Document full-text search" label:*ug')).toEqual([todo])
   expect(find('title:*full*')).toEqual([todo])
   expect(find('[')).toEqual([])
+})
+
+test('Display, grouping and sorting resolve exact project fields without changing filter aliases', () => {
+  const columns: Field[] = [
+    ...fields,
+    {id: 'team', name: 'Author', type: 'SINGLE_SELECT', options: [{id: 'eng', name: 'Engineering'}]},
+    {id: 'tags', name: 'Label', type: 'MULTI_SELECT', options: [{id: 'app', name: 'Mobile'}]},
+    {id: 'begin', name: 'Start-date', type: 'DATE'},
+  ]
+  const item = {...assigned, values: {...assigned.values, team: 'eng', tags: 'app', begin: '2026-02-01'}}
+  expect(displayValues(item, 'Author', columns)).toEqual(['Engineering'])
+  expect(displayValues(item, 'Label', columns)).toEqual(['Mobile'])
+  expect(displayValues(item, 'Start-date', columns)).toEqual(['2026-02-01'])
+  expect(displayValues(item, 'Start date', columns)).toEqual(['2026-03-09'])
+  expect(displayValues(todo, 'Label', columns)).toEqual([])
+  expect(groupItems([item, todo], 'Author', columns)).toEqual([
+    {name: 'Engineering', items: [item]},
+    {name: '', items: [todo]},
+  ])
+  expect(sortItems([todo, item], [{field: 'Start-date', direction: 'ASC'}], columns)).toEqual([item, todo])
+  expect(filterItems([todo, item], 'author:@me no:label', columns, 'alex')).toEqual([item])
+  expect(filterItems([todo, item], 'label:bug', columns, 'alex')).toEqual([todo])
 })
 
 test('relative dates and iterations respect the local day, inclusive ranges and chronological order', () => {
@@ -194,4 +222,10 @@ test('TSV keeps URL and field names while isolating formula text and row separat
   expect(exportTSV([unsafe], ['Title', 'Status', 'Effort', 'Assignees'], fields)).toBe(
     "Title\tURL\tStatus\tEffort\tAssignees\n'=SUM(1,2) Next cell\thttps://github.com/example/app/issues/17\tIn Progress\t-4\talex, sam\n",
   )
+})
+
+test('The automatic TSV URL column never reads a hidden custom field named URL', () => {
+  const item = {...todo, values: {...todo.values, link: 'hidden value'}}
+  const columns = [...fields, {id: 'link', name: 'URL', type: 'TEXT'}]
+  expect(exportTSV([item], ['Title'], columns)).toBe(`Title\tURL\n${item.title}\t${item.url}\n`)
 })

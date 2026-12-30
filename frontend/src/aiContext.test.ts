@@ -1,6 +1,7 @@
 import {expect, setSystemTime, test} from 'bun:test'
 import {buildAIContext} from './aiContext'
 import {sample} from './demo'
+import {viewRows} from './viewRows'
 
 test('AI uses filtered rows in view order and never widens a stale or inaccessible selection', () => {
   const p = sample()
@@ -17,6 +18,48 @@ test('AI uses filtered rows in view order and never widens a stale or inaccessib
   const selected = buildAIContext(p, p.views[0], rows, [c.id, restricted.id, archived.id])
   expect(selected).toMatchObject({count: 0, total: 0, itemIds: []})
   expect(selected.text.split('\n')).toHaveLength(1)
+})
+
+test('Selected rows keep their table numbers and consecutive snapshot positions', () => {
+  const p = sample()
+  const items = p.items.slice(0, 4)
+  const selected = [items[3].id, items[1].id]
+  const order = items.map((i) => i.id)
+  const {text, itemIds} = buildAIContext(p, p.views[0], items, selected, true, order)
+  expect(itemIds).toEqual([items[1].id, items[3].id])
+  const [, first, second] = text.split('\n')
+  expect(JSON.parse(first)).toMatchObject({number: 103, row: 1, tableRows: [2]})
+  expect(JSON.parse(second)).toMatchObject({number: 105, row: 2, tableRows: [4]})
+})
+
+test('A selected item in multiple table groups has one snapshot row with every visible position', () => {
+  const p = sample()
+  const [a, b] = p.items
+  a.assignees.push(b.assignees[0])
+  const view = {...p.views[0], group: 'Assignees'}
+  const {table, visibleItems} = viewRows(p, view, [b, a], new Set(), new Set())
+  const {text, itemIds} = buildAIContext(p, view, visibleItems, [a.id], false, table?.order)
+  expect(itemIds).toEqual([a.id])
+  expect(JSON.parse(text.split('\n')[1])).toMatchObject({number: 102, row: 1, tableRows: [2, 3]})
+})
+
+test('Linked items use visible table labels without inferring repository names from URLs', () => {
+  const p = sample()
+  const issue = p.items[4]
+  const child = p.items[20]
+  issue.linked[0].url = 'https://github.com/OrbitLab/orbit-core/pull/117'
+  child.parent!.url = 'https://github.com/OrbitLab/orbit-web/issues/109'
+  const view = {...p.views[0], fields: ['Title', 'Linked pull requests', 'Parent issue']}
+  const {text} = buildAIContext(p, view, p.items, [issue.id, child.id])
+  const [, first, second] = text.split('\n')
+  expect(JSON.parse(first).fields).toEqual({'Linked pull requests': '#117'})
+  expect(JSON.parse(second).fields).toEqual({'Parent issue': '#109 ' + child.parent!.title})
+  expect(text).not.toContain('OrbitLab')
+  expect(text).not.toContain(issue.linked[0].title)
+  const grouped = {...view, fields: ['Title'], group: 'Parent issue'}
+  const groupText = buildAIContext(p, grouped, [child], []).text
+  expect(JSON.parse(groupText.split('\n')[1]).fields['Parent issue']).toBe('#109')
+  expect(groupText).not.toContain('OrbitLab')
 })
 
 test('AI omits bodies, text fields, URLs, hidden fields and unresolved IDs', () => {
@@ -40,7 +83,7 @@ test('AI omits bodies, text fields, URLs, hidden fields and unresolved IDs', () 
   })
 })
 
-test('Table choices use their own option IDs even when the field name is a filter alias', () => {
+test('Table and board choices use their own option IDs even when a field name is a filter alias', () => {
   const p = sample()
   const item = p.items[0]
   p.fields.push(
@@ -52,6 +95,9 @@ test('Table choices use their own option IDs even when the field name is a filte
   const view = {...p.views[0], fields: ['Title', 'Author', 'Label']}
   const {text} = buildAIContext(p, view, [item], [])
   expect(JSON.parse(text.split('\n')[1]).fields).toEqual({Author: 'Engineering', Label: 'iOS'})
+  const board = {...p.views[1], fields: ['Title', 'Label'], column: 'Author', hidden: ['Engineering']}
+  expect(viewRows(p, board, [item], new Set(), new Set()).visibleItems).toEqual([])
+  expect(buildAIContext(p, board, [item], []).count).toBe(0)
 })
 
 test('AI exposes visible project field choices and keeps the same snapshot across days', () => {
@@ -65,11 +111,12 @@ test('AI exposes visible project field choices and keeps the same snapshot acros
   const view = {...p.views[0], fields: ['Status', 'Estimate', 'Start date', 'Sprint', 'Cost', 'Due', 'Areas']}
   setSystemTime(new Date(2026, 2, 9, 0, 15))
   try {
-    const {text, fields} = buildAIContext(p, view, p.items, [])
+    const {text, fields, total} = buildAIContext(p, view, p.items, [])
     expect(JSON.parse(text.split('\n')[0])).toEqual({
       project: 'Orbit',
       view: 'Overview',
       layout: 'TABLE_LAYOUT',
+      total,
       editableFields: [
         {name: 'Status', type: 'SINGLE_SELECT', options: ['Todo', 'In Progress', 'Done']},
         {name: 'Start date', type: 'DATE'},
@@ -203,6 +250,7 @@ test('AI bounds the preview on complete records even with multiline titles', () 
   expect(text.length).toBeLessThanOrEqual(24_000)
   const lines = text.split('\n')
   expect(lines).toHaveLength(count + 1)
+  expect(JSON.parse(lines[0]).total).toBe(200)
   expect(JSON.parse(lines.at(-1)!)).toMatchObject({title, row: count})
   expect(itemIds).toEqual(items.slice(0, count).map((item) => item.id))
   const start = 'A'.repeat(25_000)

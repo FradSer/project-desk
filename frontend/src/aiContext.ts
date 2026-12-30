@@ -3,28 +3,36 @@ import type {Field, Item, Project, View} from './model'
 import {columnField} from './project'
 import {day, range, roadmapDates, type Dates} from './roadmapDates'
 
-function fieldValue(item: Item, field: Field) {
-  const value = item.values[field.id]
-  // Like table cells, resolve project options by ID. A field name can also be a filter alias.
-  if (['SINGLE_SELECT', 'MULTI_SELECT', 'ITERATION'].includes(field.type))
-    return String(value ?? '')
-      .split(',')
-      .map((id) => field.options?.find((o) => o.id === id)?.name)
-      .filter(Boolean)
-      .join(', ')
-  if (field.type === 'NUMBER' || field.type === 'DATE') return String(value ?? '')
+function fieldValue(item: Item, field: Field, view: View) {
+  // Match ItemLink labels. The repository in a link URL may be outside the selection.
+  if (field.name === 'Linked pull requests') return item.linked.map((link) => '#' + link.number).join(', ')
+  if (field.name === 'Parent issue' && item.parent) {
+    const title =
+      view.layout === 'TABLE_LAYOUT' && view.fields.includes(field.name) ? ' ' + item.parent.title : ''
+    return '#' + item.parent.number + title
+  }
   return displayValues(item, field.name, [field]).join(', ')
 }
 
-function itemSummary(item: Item, row: number, fields: Field[], board: boolean, axes?: Dates) {
+function itemSummary(
+  item: Item,
+  row: number,
+  fields: Field[],
+  view: View,
+  axes?: Dates,
+  tableRows?: number[],
+) {
   const values: Record<string, string> = Object.create(null)
   for (const field of fields) {
-    const value = fieldValue(item, field)
+    const value = fieldValue(item, field, view)
     if (value) values[field.name] = value
   }
   const {number, kind, state, title} = item
   // When Repository is hidden, board cards still identify issues by the short repository name.
-  const repo = board && !values.Repository ? item.repo?.nameWithOwner.split('/').pop() : undefined
+  const repo =
+    view.layout === 'BOARD_LAYOUT' && !values.Repository
+      ? item.repo?.nameWithOwner.split('/').pop()
+      : undefined
   let dates
   if (axes?.some((f) => f.type === 'ITERATION')) {
     const [start, end] = range(item, axes).map((d) =>
@@ -32,7 +40,7 @@ function itemSummary(item: Item, row: number, fields: Field[], board: boolean, a
     )
     dates = {start, end}
   }
-  return JSON.stringify({row, repo, number, kind, state, title, fields: values, dates})
+  return JSON.stringify({row, tableRows, repo, number, kind, state, title, fields: values, dates})
 }
 
 function editScope(visible: Field[]) {
@@ -57,7 +65,14 @@ function editScope(visible: Field[]) {
   return {fields, editableFields: editableFields.length ? editableFields : undefined}
 }
 
-export function buildAIContext(project: Project, view: View, items: Item[], selected: string[], tools = true) {
+export function buildAIContext(
+  project: Project,
+  view: View,
+  items: Item[],
+  selected: string[],
+  tools = true,
+  tableOrder?: string[],
+) {
   const selection = new Set(selected)
   const board = view.layout === 'BOARD_LAYOUT'
   const column = board ? columnField(project, view) : undefined
@@ -81,15 +96,21 @@ export function buildAIContext(project: Project, view: View, items: Item[], sele
     project: project.title.slice(0, 512),
     view: view.name.slice(0, 512),
     layout: view.layout,
+    total: rows.length,
     axes: axes && {start: axes[0].name.slice(0, 512), end: axes[1].name.slice(0, 512)},
     editableFields,
   })
+  // Selection and grouping can give a single snapshot row multiple, nonconsecutive table positions.
+  const positions: Record<string, number[]> = Object.create(null)
+  if (view.layout === 'TABLE_LAYOUT' && tableOrder) {
+    for (const [i, id] of tableOrder.entries()) (positions[id] ??= []).push(i + 1)
+  }
   const itemIds: string[] = []
   for (const item of rows) {
-    const line = '\n' + itemSummary(item, itemIds.length + 1, shown, board, axes)
+    const line = '\n' + itemSummary(item, itemIds.length + 1, shown, view, axes, positions[item.id])
     if (text.length + line.length > 24_000) break
     text += line
     itemIds.push(item.id)
   }
-  return {text, count: itemIds.length, total: rows.length, itemIds, fields}
+  return {text, count: itemIds.length, total: rows.length, itemIds, fields, positions}
 }

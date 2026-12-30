@@ -41,7 +41,7 @@ function prose(answer: string) {
 }
 
 export function mentionedItems(answer: string, items: Item[]): Item[] {
-  if (!/#\d/.test(answer)) return []
+  if (!answer.includes('#')) return []
   const index = new Map<string, Item | undefined>()
   for (const item of distinct(items)) {
     if (item.archived || !item.number || (item.kind !== 'Issue' && item.kind !== 'PullRequest')) continue

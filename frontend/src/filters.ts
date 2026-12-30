@@ -26,7 +26,7 @@ function calendarDate(date: Date): string {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
 }
 
-function timestamp(item: Item, key: string) {
+function timestamp(item: Item, key?: string) {
   if (key === 'created') return item.createdAt
   if (key === 'updated') return item.updatedAt
   if (key === 'closed') return item.closedAt
@@ -77,9 +77,25 @@ function lookup(fields: Field[], key: string) {
   return fields.find((f) => fieldQualifier(f.name) === key)
 }
 
+// A view names a specific field. Only filter expressions treat names such as Author as qualifiers.
+function column(name: string, fields: Field[]) {
+  const exact = fields.find((f) => f.name === name)
+  if (exact && ['SINGLE_SELECT', 'MULTI_SELECT', 'ITERATION'].includes(exact.type)) {
+    const read = (item: Item) =>
+      String(item.values[exact.id] ?? '')
+        .split(',')
+        .flatMap((id) => exact.options?.find((o) => o.id === id)?.name ?? [])
+    return {field: exact, read}
+  }
+  if (exact && ['TEXT', 'NUMBER', 'DATE'].includes(exact.type))
+    return {field: exact, read: (item: Item) => [String(item.values[exact.id] ?? '')].filter(Boolean)}
+  const key = fieldQualifier(name)
+  const field = exact ?? lookup(fields, key)
+  return {field, key, read: (item: Item) => values(item, key, field)}
+}
+
 export function displayValues(item: Item, fieldName: string, fields: Field[]): string[] {
-  const key = fieldQualifier(fieldName)
-  return values(item, key, lookup(fields, key))
+  return column(fieldName, fields).read(item)
 }
 
 type Term = {key: string; args: string[]; negative: boolean}
@@ -197,7 +213,8 @@ function is(item: Item, kind: string) {
       return item.state === 'MERGED'
     case 'open':
       return (
-        (item.kind === 'Issue' || item.kind === 'PullRequest') && (item.state === 'OPEN' || item.state === 'DRAFT')
+        (item.kind === 'Issue' || item.kind === 'PullRequest') &&
+        (item.state === 'OPEN' || item.state === 'DRAFT')
       )
     default:
       return false
@@ -206,7 +223,8 @@ function is(item: Item, kind: string) {
 
 function textMatch(text: string) {
   const needle = text.replace(/^\*|\*$/g, '')
-  if (text.startsWith('*')) return (v: string) => (text.endsWith('*') ? v.includes(needle) : v.endsWith(needle))
+  if (text.startsWith('*'))
+    return (v: string) => (text.endsWith('*') ? v.includes(needle) : v.endsWith(needle))
   return (v: string) => (text.endsWith('*') ? v.startsWith(needle) : v === needle)
 }
 
@@ -270,7 +288,8 @@ export function initialValues(filter: string, fields: Field[]) {
     if (field.type === 'NUMBER' && Number.isFinite(Number(text))) value = Number(text)
     if (field.type === 'SINGLE_SELECT' || field.type === 'MULTI_SELECT')
       value = field.options?.find((o) => o.name.toLowerCase() === text.toLowerCase())?.id
-    if (field.type === 'ITERATION') value = optionsFor(field)[iterationIndex(field, today)(text.toLowerCase())]?.id
+    if (field.type === 'ITERATION')
+      value = optionsFor(field)[iterationIndex(field, today)(text.toLowerCase())]?.id
     if (field.type === 'DATE') {
       const date = new Date(dateValue(text.toLowerCase(), today) * DAY)
       if (isFinite(date.getTime())) value = date.toISOString().slice(0, 10)
@@ -285,15 +304,14 @@ const collator = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base
 export function sortItems(items: Item[], sort: View['sort'], fields: Field[]): Item[] {
   if (!sort.length) return items
   const columns = sort.map(({field: name, direction}) => {
-    const key = fieldQualifier(name)
-    const field = lookup(fields, key)
+    const {key, field, read} = column(name, fields)
     const options = optionsFor(field)
     function order(item: Item) {
       const time = timestamp(item, key)
       if (time) return Date.parse(time)
       if (key === 'sub-issues-progress' && item.progress?.total)
         return item.progress.completed / item.progress.total
-      const value = values(item, key, field).join(', ')
+      const value = read(item).join(', ')
       if (!value) return null
       if (field?.type === 'NUMBER') return Number(value)
       const rank = options.findIndex((o) => o.name === value)
@@ -309,7 +327,8 @@ export function sortItems(items: Item[], sort: View['sort'], fields: Field[]): I
         y = b.keys[i]
       if (x === y) continue
       if (x == null || y == null) return x == null ? 1 : -1
-      const cmp = typeof x === 'number' && typeof y === 'number' ? x - y : collator.compare(String(x), String(y))
+      const cmp =
+        typeof x === 'number' && typeof y === 'number' ? x - y : collator.compare(String(x), String(y))
       if (cmp) return cmp * columns[i].sign
     }
     return 0
@@ -319,13 +338,12 @@ export function sortItems(items: Item[], sort: View['sort'], fields: Field[]): I
 
 export function groupItems(items: Item[], fieldName: string, fields: Field[], includeEmpty = false) {
   if (!fieldName) return [{name: '', items}]
-  const key = fieldQualifier(fieldName)
-  const field = lookup(fields, key)
+  const {field, read} = column(fieldName, fields)
   const groups = new Map<string, Item[]>()
   for (const option of optionsFor(field)) groups.set(option.name, [])
   const missing: Item[] = []
   for (const item of items) {
-    const names = values(item, key, field)
+    const names = read(item)
     if (!names.length) missing.push(item)
     for (const name of new Set(names)) {
       if (!groups.has(name)) groups.set(name, [])
@@ -345,7 +363,11 @@ function tsvCell(value: string) {
 
 export function exportTSV(items: Item[], columns: string[], fields: Field[]): string {
   const names = [...columns]
-  if (names.includes('Title') && !names.includes('URL')) names.splice(names.indexOf('Title') + 1, 0, 'URL')
-  const rows = items.map((item) => names.map((name) => displayValues(item, name, fields).join(', ')))
+  const addURL = names.includes('Title') && !names.includes('URL')
+  if (addURL) names.splice(names.indexOf('Title') + 1, 0, 'URL')
+  const readers = names.map((name) =>
+    addURL && name === 'URL' ? (item: Item) => [item.url ?? ''] : column(name, fields).read,
+  )
+  const rows = items.map((item) => readers.map((read) => read(item).join(', ')))
   return [names, ...rows].map((row) => row.map(tsvCell).join('\t')).join('\n') + '\n'
 }

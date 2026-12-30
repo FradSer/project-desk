@@ -9,6 +9,11 @@ test('AI citations follow the order of the answer and resolve visible link label
   expect(mentionedItems(answer, [issue, other, pr, issue])).toEqual([pr, issue])
 })
 
+test('An isolated citation still resolves when only its digits are emphasized', () => {
+  const [issue] = sample().items
+  expect(mentionedItems('See #**102**', [issue])).toEqual([issue])
+})
+
 test('Shared numbers require an explicit matching repository, including across inline formatting', () => {
   const [a, , b] = sample().items
   b.number = a.number
