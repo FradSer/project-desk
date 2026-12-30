@@ -57,6 +57,41 @@ function stream(data: unknown) {
   })
 }
 
+test('ghpm uses the selected planning guide for one turn without tools, credentials or shell workflows', async () => {
+  const calls: {messages: {role: string; content: string}[]; tools?: unknown[]}[] = []
+  const app = await setup(async (request) => {
+    calls.push(await request.json())
+    return stream({index: 0, delta: {content: 'Ready for review.'}, finish_reason: 'stop'})
+  }, true)
+  const ask = (text: string) => app.chat.ask(text, () => {}, new AbortController().signal)
+  try {
+    for (const cmd of ['init', 'status', 'view']) {
+      await expect(ask('/ghpm-' + cmd)).rejects.toThrow('locally')
+    }
+    expect(calls).toHaveLength(0)
+    await ask('/ghpm-suggest two hours')
+    await ask('/ghpm-work #102')
+    await ask('/ghpm-issue Support offline resume')
+    await ask('Move #102 to Done')
+    expect(calls).toHaveLength(4)
+    const systems = calls.map((c) => c.messages[0].content)
+    expect(systems[0]).toContain('Proximity')
+    expect(systems[1]).toContain('Evaluate clarity')
+    expect(systems[1]).toContain('Draft a plan')
+    expect(systems[1]).not.toContain('Proximity')
+    expect(systems[2]).toContain('Title and body')
+    expect(systems[2]).not.toContain('Draft a plan')
+    expect(systems[3]).not.toContain('Title and body')
+    for (const call of calls.slice(0, 3)) {
+      expect(call.tools).toBeUndefined()
+      expect(JSON.stringify(call)).not.toMatch(/fixture-key|gh issue |gh api |\.ghpm\/sessions/)
+    }
+    expect(calls[3].tools).toHaveLength(1)
+  } finally {
+    await app.close()
+  }
+})
+
 for (const reason of ['length', 'stop']) {
   test(
     'retry makes one new request after ' + (reason === 'length' ? 'truncated text' : 'blank text'),

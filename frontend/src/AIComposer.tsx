@@ -4,21 +4,36 @@ import {
   ArrowUpIcon,
   BookIcon,
   CommentIcon,
+  IssueOpenedIcon,
+  LightBulbIcon,
   ListOrderedIcon,
   NoteIcon,
   PlusIcon,
+  ProjectIcon,
   ProjectRoadmapIcon,
   PulseIcon,
   SquareFillIcon,
+  TableIcon,
   TasklistIcon,
   TrashIcon,
   ZapIcon,
 } from '@primer/octicons-react'
 import type {useThreads} from './aiThreads'
 import {useDesk} from './desk'
+import {ghpmCommand, ghpmSkills, type GhpmCommand} from './ghpm'
+import {GhpmReport} from './GhpmReport'
 import {remember, stored} from './project'
 
 type Skill = {name: string; prompt: string}
+const commandIcons = {
+  'ghpm-init': ProjectIcon,
+  'ghpm-status': PulseIcon,
+  'ghpm-view': TableIcon,
+  'ghpm-suggest': LightBulbIcon,
+  'ghpm-issue': IssueOpenedIcon,
+  'ghpm-work': TasklistIcon,
+}
+const commands = ghpmSkills.map((s) => ({...s, prompt: '/' + s.id + ' ', icon: commandIcons[s.id]}))
 const skills = [
   {
     name: 'Summarize',
@@ -53,28 +68,48 @@ const skills = [
 ]
 
 type Chat = ReturnType<typeof useThreads>
-export function AIComposer({chat, model}: {chat: Chat; model: string}) {
+export function AIComposer({chat, model}: {chat: Chat; model?: string}) {
   const {base, prompt, setNotice} = useDesk()
   const key = base + ':skills'
   const [custom, setCustom] = useState(() => stored<Skill[]>(key, []))
   const [show, setShow] = useState(false)
   const [index, setIndex] = useState(0)
+  const [report, setReport] = useState<GhpmCommand>()
   const input = useRef<HTMLTextAreaElement>(null)
   const {thread, update, ask, stop, canManage, canComment} = chat
   const {question = '', pending, lines} = thread
-  const slash = question.startsWith('/')
+  const command = ghpmCommand(question)
+  const slash = question.startsWith('/') && !command
   const choosing = slash || show
   const query = slash ? question.slice(1).trim().toLowerCase() : ''
-  const matches = [
-    ...skills.filter((s) => (canManage || s.icon !== TasklistIcon) && (canComment || s.icon !== CommentIcon)),
-    ...custom.map((s) => ({...s, icon: BookIcon})),
-  ].filter((s) => s.name.toLowerCase().includes(query))
-  const first = !lines?.length && !pending && !question
+  const choices: (Skill & {icon: typeof BookIcon; id?: string})[] = [
+    ...commands.filter((s) => s.local || model),
+    ...(model
+      ? skills.filter((s) => (canManage || s.icon !== TasklistIcon) && (canComment || s.icon !== CommentIcon))
+      : []),
+    ...(model ? custom.map((s) => ({...s, icon: BookIcon})) : []),
+  ]
+  const matches = choices.filter((s) => s.name.toLowerCase().includes(query) || s.id?.includes(query))
+  const first = !lines?.length && !pending && !question && !report
   const options = choosing ? matches : first ? matches.slice(0, 4) : []
   const last = lines?.filter((line) => line.role === 'user').at(-1)?.text
   const reusable = slash ? last : question.trim() || last
-  const canSave = reusable && ![...skills, ...custom].some((s) => s.prompt === reusable)
-  const send = () => ask(matches.find((s) => s.prompt === question.trim())?.name)
+  const canSave =
+    model && reusable && !ghpmCommand(reusable) && ![...skills, ...custom].some((s) => s.prompt === reusable)
+  const canSend =
+    !choosing &&
+    !!question.trim() &&
+    (model || command?.local) &&
+    !(command?.id === 'ghpm-issue' && !command.argument)
+  function send() {
+    if (!canSend) return
+    if (command?.local) {
+      choose('')
+      setReport(command)
+    } else {
+      void ask(matches.find((s) => s.prompt === question.trim())?.name)
+    }
+  }
 
   useEffect(() => {
     input.current?.focus({preventScroll: true})
@@ -90,6 +125,7 @@ export function AIComposer({chat, model}: {chat: Chat; model: string}) {
   }, [index, choosing])
 
   function choose(text: string) {
+    setReport(undefined)
     update({question: text})
     setShow(false)
     setIndex(0)
@@ -107,7 +143,10 @@ export function AIComposer({chat, model}: {chat: Chat; model: string}) {
       hint: 'Skill name',
       text: 'Save this prompt on this device for this project?\n\n' + text,
       accept: (name) => {
-        if ([...custom, ...skills].some((s) => s.name.toLowerCase() === name.toLowerCase()))
+        if (
+          [...custom, ...skills, ...commands].some((s) => s.name.toLowerCase() === name.toLowerCase()) ||
+          ghpmSkills.some((s) => s.id === name.toLowerCase())
+        )
           throw Error('Choose a unique skill name.')
         save([...custom, {name, prompt: text}])
         setNotice('Skill saved. Type / to use it.')
@@ -117,11 +156,14 @@ export function AIComposer({chat, model}: {chat: Chat; model: string}) {
   }
   return (
     <>
+      {report && !choosing && (
+        <GhpmReport command={report} close={() => setReport(undefined)} restart={chat.start} />
+      )}
       {(first || choosing) && (
         <div className="aiSkills">
           {choosing && <div className="hint">Skills</div>}
-          {options.map(({name, prompt: text, icon: Icon}, i) => (
-            <div className="pp-row" key={name}>
+          {options.map(({name, prompt: text, icon: Icon, id}, i) => (
+            <div className="pp-row" key={text + name}>
               <button
                 className="choice grow"
                 id={'ai-skill-' + i}
@@ -130,7 +172,8 @@ export function AIComposer({chat, model}: {chat: Chat; model: string}) {
                 onClick={() => choose(text)}
               >
                 <Icon />
-                <span className="truncate">{name}</span>
+                <span className="truncate grow">{name}</span>
+                {id && <span className="caption">/{id}</span>}
               </button>
               {Icon === BookIcon && (
                 <IconButton
@@ -161,6 +204,7 @@ export function AIComposer({chat, model}: {chat: Chat; model: string}) {
         </div>
       )}
       <div className="aiComposer">
+        {command && <div className="caption">{command.hint}</div>}
         <textarea
           ref={input}
           rows={2}
@@ -169,13 +213,17 @@ export function AIComposer({chat, model}: {chat: Chat; model: string}) {
           aria-label="Ask AI"
           readOnly={!!pending}
           placeholder={
-            pending ? '' : lines?.length ? 'Ask a follow-up…' : 'Ask about this project or type / for skills…'
+            pending
+              ? ''
+              : !model
+                ? 'Type / for local skills…'
+                : lines?.length
+                  ? 'Ask a follow-up…'
+                  : 'Ask about this project or type / for skills…'
           }
           maxLength={4000}
           onChange={(e) => {
-            update({question: e.target.value})
-            setShow(false)
-            setIndex(0)
+            choose(e.target.value)
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || pending) return
@@ -210,9 +258,7 @@ export function AIComposer({chat, model}: {chat: Chat; model: string}) {
           >
             Skills
           </Button>
-          <span className="caption grow truncate" title={model}>
-            {model}
-          </span>
+          <span className="caption grow truncate">{command?.local || !model ? 'On device' : model}</span>
           {pending ? (
             <Button size="small" leadingVisual={SquareFillIcon} onClick={stop}>
               Stop
@@ -223,7 +269,7 @@ export function AIComposer({chat, model}: {chat: Chat; model: string}) {
               icon={ArrowUpIcon}
               size="small"
               variant="primary"
-              disabled={choosing || !question.trim()}
+              disabled={!canSend}
               onClick={send}
             />
           )}

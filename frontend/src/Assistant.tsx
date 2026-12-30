@@ -18,6 +18,7 @@ import {mentionedItems} from './aiReferences'
 import {aiSession} from './aiSettings'
 import {useThreads} from './aiThreads'
 import {useDesk} from './desk'
+import {ghpmCommand, issueDraft} from './ghpm'
 import {Markdown} from './ProjectPanels'
 import {Busy, Failure, ItemIcon} from './ui'
 import './assistant.css'
@@ -25,21 +26,32 @@ import './assistant.css'
 type Chat = ReturnType<typeof useThreads>
 
 function Transcript({chat}: {chat: Chat}) {
-  const {p, copy, setModal, openItem} = useDesk()
+  const {p, copy, setModal, openItem, add} = useDesk()
   const {thread, context, stale, selectedItem, canComment} = chat
   const {lines = [], pending, partial, review, error} = thread
   const last = lines.at(-1)
   const reply = last?.role === 'assistant' ? last.text : ''
+  const request = lines.at(-2)
+  const command = request?.role === 'user' ? ghpmCommand(request.text) : undefined
+  const issue = command?.id === 'ghpm-issue' ? issueDraft(reply) : undefined
   const log = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
-  const sources = useMemo(() => {
-    if (stale || !context || !reply) return []
+  const shared = useMemo(() => {
+    if (stale || !context) return []
     const ids = new Set(context.itemIds)
-    return mentionedItems(
-      reply,
-      p.items.filter((i) => ids.has(i.id)),
-    )
-  }, [reply, context, p, stale])
+    return p.items.filter((i) => ids.has(i.id))
+  }, [context, p, stale])
+  const sources = useMemo(() => mentionedItems(reply, shared), [reply, shared])
+  const work = command?.id === 'ghpm-work'
+  const explicit = work && command.argument.includes('#')
+  const targets = explicit ? mentionedItems(command.argument, shared) : []
+  const comment = explicit
+    ? targets.length === 1
+      ? targets[0]
+      : undefined
+    : canComment
+      ? selectedItem
+      : undefined
 
   useEffect(() => {
     const el = log.current
@@ -99,12 +111,17 @@ function Transcript({chat}: {chat: Chat}) {
               variant="invisible"
               onClick={() => copy(reply)}
             />
-            {canComment && selectedItem && (
-              <Button size="small" onClick={() => openItem(selectedItem, reply)}>
-                Review comment
+            {issue && !stale && p.canUpdate && (
+              <Button size="small" onClick={() => add({mode: 'issue', issueDraft: issue})}>
+                Review issue
               </Button>
             )}
-            {!stale && p.canUpdate && !p.template && (
+            {!issue && p.canUpdate && comment && (
+              <Button size="small" onClick={() => openItem(comment, reply)}>
+                {work ? 'Review plan for #' + comment.number : 'Review comment'}
+              </Button>
+            )}
+            {!issue && !stale && p.canUpdate && !p.template && (
               <Button size="small" onClick={() => setModal({type: 'update', draft: reply})}>
                 Review status update
               </Button>
@@ -203,10 +220,10 @@ function RecentChats({chat}: {chat: Chat}) {
 }
 
 export function Assistant() {
-  const {aiOpen, setAIOpen, openAI, modal, setModal, page, drawer, view, selected, picker} = useDesk()
+  const {aiOpen, setAIOpen, openAI, modal, setModal, page, drawer, view, selected, items, picker} = useDesk()
   const config = aiSession()
   const available = page === 'project' && !drawer && !picker
-  const open = available && aiOpen && !!config
+  const open = available && aiOpen
   const [history, setHistory] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const chat = useThreads(open)
@@ -227,6 +244,7 @@ export function Assistant() {
     if (open && thread.unread && !history) update({unread: false})
   }, [open, thread.unread, history])
   const canAsk = context && (context.count > 0 || canManage)
+  const scopeSize = selected.length || items.length
   return (
     <>
       {available && (
@@ -239,7 +257,13 @@ export function Assistant() {
           aria-expanded={open}
           onClick={open ? minimize : openAI}
         >
-          {open ? <ChevronDownIcon size={20} /> : busy ? <Spinner size="small" /> : <CommentAiIcon size={20} />}
+          {open ? (
+            <ChevronDownIcon size={20} />
+          ) : busy ? (
+            <Spinner size="small" />
+          ) : (
+            <CommentAiIcon size={20} />
+          )}
           {!open && unread && <span className="aiDot" aria-label="Unread" />}
         </button>
       )}
@@ -267,8 +291,10 @@ export function Assistant() {
                 onClick={() => setHistory(false)}
               />
             )}
-            <strong className="grow truncate">{history ? 'Chat history' : 'Ask AI'}</strong>
-            {!history && (
+            <strong className="grow truncate">
+              {!config ? 'Project skills' : history ? 'Chat history' : 'Ask AI'}
+            </strong>
+            {config && !history && (
               <IconButton
                 aria-label="Chat history"
                 icon={HistoryIcon}
@@ -277,13 +303,15 @@ export function Assistant() {
                 onClick={() => setHistory(true)}
               />
             )}
-            <IconButton
-              aria-label="New chat"
-              icon={PlusIcon}
-              size="small"
-              variant="invisible"
-              onClick={newChat}
-            />
+            {config && (
+              <IconButton
+                aria-label="New chat"
+                icon={PlusIcon}
+                size="small"
+                variant="invisible"
+                onClick={newChat}
+              />
+            )}
             <IconButton
               aria-label={expanded ? 'Restore chat size' : 'Expand chat'}
               size="small"
@@ -299,8 +327,13 @@ export function Assistant() {
               onClick={() => setModal({type: 'aiSettings'})}
             />
           </header>
-          {!history && <RecentChats chat={chat} />}
-          {history ? (
+          {config && !history && <RecentChats chat={chat} />}
+          {!config ? (
+            <>
+              <div className="hint">Run on this device or open AI settings to connect a model.</div>
+              <AIComposer chat={chat} />
+            </>
+          ) : history ? (
             <History chat={chat} back={() => setHistory(false)} />
           ) : loading ? (
             <Busy text="Opening chat…" />
@@ -310,9 +343,11 @@ export function Assistant() {
                 <details className="aiContext" key={'context-' + thread.id}>
                   <summary className="caption truncate" title="Preview project data">
                     {view.name} ·{' '}
-                    {context.count < context.total ? `${context.count} of ${context.total}` : context.count}{' '}
+                    {context.count < scopeSize ? `${context.count} of ${scopeSize}` : context.count}{' '}
                     {selected.length ? 'selected ' : ''}
-                    {context.total === 1 ? 'item' : 'items'}
+                    {scopeSize === 1 ? 'item' : 'items'}
+                    {context.total < scopeSize && ' · ' + (scopeSize - context.total) + ' hidden'}
+                    {context.count < context.total && ' · partial snapshot'}
                     {chat.selectedItem?.number && ' · #' + chat.selectedItem.number}
                   </summary>
                   <p className="caption promptCopy">Shared with {new URL(config.baseURL).host} when you ask.</p>
@@ -333,10 +368,17 @@ export function Assistant() {
                     Use current items
                   </Button>
                 </div>
-              ) : canAsk || thread.pending ? (
-                <AIComposer key={'input-' + thread.id} chat={chat} model={config.model} />
               ) : (
-                <div className="hint">No items to share. Adjust the filter or selection.</div>
+                <>
+                  {!canAsk && !thread.pending && (
+                    <div className="hint">No items to share. Adjust the filter or selection.</div>
+                  )}
+                  <AIComposer
+                    key={'input-' + thread.id}
+                    chat={chat}
+                    model={canAsk || thread.pending ? config.model : undefined}
+                  />
+                </>
               )}
             </>
           )}

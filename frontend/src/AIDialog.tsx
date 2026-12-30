@@ -129,6 +129,18 @@ export function AISettingsDialog({
           <span className="caption">Saving will delete saved chats for all projects on this device.</span>
         )}
         {busy && <span className="caption">Wait for active replies to finish before changing settings.</span>}
+        {setup && !current && (
+          <button
+            type="button"
+            className="textLink"
+            onClick={() => {
+              close()
+              setAIOpen(true)
+            }}
+          >
+            Use local skills without a model
+          </button>
+        )}
         {current && (
           <button type="button" className="textLink" disabled={busy} onClick={disconnect}>
             Disconnect AI

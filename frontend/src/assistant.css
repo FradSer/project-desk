@@ -91,6 +91,53 @@
 .aiHistory {
   padding: 8px;
 }
+.ghpmReport {
+  padding: 4px 14px 10px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.ghpmReport h4 {
+  font-size: 12px;
+  margin: 12px 0 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--borderColor-muted);
+}
+.ghpmOwner {
+  min-height: 28px;
+}
+.ghpmCounts,
+.ghpmLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+  color: var(--fgColor-muted);
+}
+.ghpmCounts {
+  margin-top: 8px;
+}
+.ghpmCounts strong {
+  font-size: 18px;
+  color: var(--desk-ink);
+}
+.ghpmBar {
+  display: flex;
+  gap: 2px;
+  margin: 10px 0 6px;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.ghpmLegend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+}
+.aiComposer > .caption {
+  margin: 0 2px 6px;
+}
 .aiSkills .choice[aria-pressed='true'],
 .aiHistory .choice[aria-current='true'] {
   background: var(--desk-hover);

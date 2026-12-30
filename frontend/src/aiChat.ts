@@ -17,6 +17,8 @@ import {IndexedDbStorage} from '@earendil-works/pi-durable/storage/indexeddb'
 import instructions from '../../skills/github-projects/SKILL.md?raw'
 import type {ProjectChanges} from './aiActions'
 import {chatRequest, type AISettings} from './aiSettings'
+import {ghpmCommand} from './ghpm'
+import {ghpmInstructions} from './ghpmInstructions'
 
 const proposed = 'Submitted one batch for review. Only the user can apply it.'
 const proposalLine = {role: 'proposal', text: 'Proposed project changes.'} as const
@@ -197,12 +199,15 @@ export async function openChat(
 
     const ask: AIChat['ask'] = async (question, partial, signal, validate) => {
       if (readOnly) throw Error('Start a new chat to use the current project data and AI settings.')
+      const command = ghpmCommand(question)
+      const guide = command ? '\n' + ghpmInstructions(command) : ''
       // Keep relative dates current without invalidating yesterday's saved conversation.
       const now = new Date()
       const day = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
       await root.configure(
         {
-          instructions: `${instructions}\nToday is ${day} in the user's time zone.`,
+          instructions: `${instructions}${guide}\nToday is ${day} in the user's time zone.`,
+          tools: command ? [] : null,
           model: {provider, modelId: model},
           maxTurns: 1,
         },
