@@ -72,6 +72,7 @@ export function useThreads(visible: boolean) {
         context.itemIds,
         context.text,
         canManage,
+        config?.provider ?? 'custom',
         config?.baseURL,
         config?.model,
       ]),

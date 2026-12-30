@@ -1,4 +1,5 @@
 import {useRef, useState} from 'react'
+import {SegmentedControl, Select} from '@primer/react'
 import {
   AIHistoryChanged,
   aiSession,
@@ -10,11 +11,13 @@ import {
   type ResetAI,
 } from './aiSettings'
 import type {planChanges} from './aiActions'
+import {listedModel, preset, providers, type AIProvider} from './aiProviders'
 import {useDesk} from './desk'
 import {message} from './project'
 import {Submit} from './ui'
 
 type Close = {close: () => void}
+const providerList = Object.keys(providers) as AIProvider[]
 
 export function AISettingsDialog({
   close,
@@ -26,8 +29,22 @@ export function AISettingsDialog({
   const [config, setConfig] = useState<AISettings>(savedAI)
   const [seenHistory, setSeenHistory] = useState(config.keepChat)
   const key = useRef<HTMLInputElement>(null)
+  const [enteredKey, setEnteredKey] = useState(false)
   const current = aiSession()
-  const reuse = canReuseAIKey(config.baseURL)
+  const provider = config.provider ?? 'custom'
+  const {name, models} = providers[provider]
+  const custom = provider === 'custom'
+  const reuse = canReuseAIKey(config.baseURL, provider)
+  const [manual, setManual] = useState(() => !listedModel(config))
+  const drafts = useRef<Partial<Record<AIProvider, {baseURL: string; model: string}>>>({})
+  function selectProvider(next: AIProvider) {
+    if (provider === next) return
+    setEnteredKey(false)
+    drafts.current[provider] = {baseURL: config.baseURL, model: config.model}
+    const choice = {...preset(next), ...drafts.current[next]}
+    setManual(!listedModel(choice))
+    setConfig({...config, ...choice})
+  }
   const {handle, setNotice, setAIOpen, prompt} = useDesk()
   function checkHistory(error: unknown): never {
     if (error instanceof AIHistoryChanged) {
@@ -65,48 +82,94 @@ export function AISettingsDialog({
   return (
     <Submit
       title="AI settings"
-      initialFocusRef={url}
+      initialFocusRef={custom ? url : key}
       close={close}
       label={setup ? 'Continue' : 'Save'}
       submit={save}
-      disabled={busy || !config.baseURL.trim() || !config.model.trim()}
+      disabled={busy || !config.baseURL.trim() || !config.model.trim() || (!custom && !reuse && !enteredKey)}
     >
-      <label>
-        Base URL
-        <input
-          className="input"
-          type="url"
-          required
-          ref={url}
-          value={config.baseURL}
-          onChange={(e) => setConfig({...config, baseURL: e.target.value})}
-          spellCheck={false}
-        />
-        <span className="caption">
-          Use an OpenAI-compatible Chat Completions endpoint, including its API version.
-        </span>
-      </label>
+      <div className="pp-section">
+        <strong>Provider</strong>
+        <SegmentedControl aria-label="Provider" fullWidth onChange={(i) => selectProvider(providerList[i])}>
+          {providerList.map((id) => (
+            <SegmentedControl.Button key={id} selected={id === provider}>
+              {providers[id].name}
+            </SegmentedControl.Button>
+          ))}
+        </SegmentedControl>
+      </div>
+      {custom ? (
+        <label>
+          Base URL
+          <input
+            className="input"
+            type="url"
+            required
+            ref={url}
+            placeholder="http://127.0.0.1:11434/v1"
+            value={config.baseURL}
+            onChange={(e) => setConfig({...config, baseURL: e.target.value})}
+            spellCheck={false}
+          />
+          <span className="caption">Use an OpenAI-compatible Chat Completions base URL.</span>
+        </label>
+      ) : (
+        <label>
+          Model
+          <Select
+            block
+            aria-label="Model"
+            value={manual ? '' : config.model}
+            onChange={(e) => {
+              setManual(!e.target.value)
+              setConfig({...config, model: e.target.value})
+            }}
+          >
+            {models.map(({id, name}) => (
+              <Select.Option value={id} key={id}>
+                {name}
+              </Select.Option>
+            ))}
+            <Select.Option value="">Other model ID…</Select.Option>
+          </Select>
+        </label>
+      )}
+      {manual && (
+        <label>
+          Model ID
+          <input
+            className="input"
+            required
+            value={config.model}
+            placeholder="Model ID"
+            spellCheck={false}
+            onChange={(e) => setConfig({...config, model: e.target.value})}
+          />
+        </label>
+      )}
       <label>
         API key
         <input
+          key={provider}
           ref={key}
           className="input"
           type="password"
+          required={!custom && !reuse}
+          onChange={(e) => setEnteredKey(!!e.target.value.trim())}
           autoComplete="off"
-          placeholder={reuse ? 'Leave blank to keep the current key' : 'Optional for local models'}
+          placeholder={
+            reuse
+              ? 'Leave blank to keep the current key'
+              : custom
+                ? 'Optional for local models'
+                : name + ' API key'
+          }
         />
-        <span className="caption">Your key stays in memory until you quit or disconnect.</span>
-      </label>
-      <label>
-        Model
-        <input
-          className="input"
-          required
-          value={config.model}
-          placeholder="Model ID"
-          spellCheck={false}
-          onChange={(e) => setConfig({...config, model: e.target.value})}
-        />
+        <span className="caption">
+          {custom
+            ? 'Your key stays in memory until you quit or disconnect.'
+            : 'Kept in memory and sent only to ' + new URL(config.baseURL).host + '.'}
+        </span>
       </label>
       <div className="pp-section">
         <label className="pp-row">

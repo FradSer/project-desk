@@ -12,8 +12,8 @@ export interface Result {
 // ---- Services ----
 
 export const Desktop = {
-  /** ConfigureAI binds a session key to one chat endpoint. Two empty strings clear it. */
-  configureAI: bind<[string, string], void>("Desktop.ConfigureAI", (baseURL: string, apiKey: string) => [baseURL, apiKey]),
+  /** ConfigureAI binds a session key to one model endpoint. Three empty strings clear it. */
+  configureAI: bind<[string, string, string], void>("Desktop.ConfigureAI", (provider: string, baseURL: string, apiKey: string) => [provider, baseURL, apiKey]),
   copy: bind<[string], void>("Desktop.Copy", (text: string) => [text]),
   export: bind<[string], boolean>("Desktop.Export", (content: string) => [content]),
   /**

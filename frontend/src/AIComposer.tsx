@@ -69,7 +69,7 @@ const skills = [
 
 type Chat = ReturnType<typeof useThreads>
 export function AIComposer({chat, model}: {chat: Chat; model?: string}) {
-  const {base, prompt, setNotice} = useDesk()
+  const {base, prompt, setNotice, setModal} = useDesk()
   const key = base + ':skills'
   const [custom, setCustom] = useState(() => stored<Skill[]>(key, []))
   const [show, setShow] = useState(false)
@@ -258,7 +258,20 @@ export function AIComposer({chat, model}: {chat: Chat; model?: string}) {
           >
             Skills
           </Button>
-          <span className="caption grow truncate">{command?.local || !model ? 'On device' : model}</span>
+          {command?.local || !model ? (
+            <span className="caption grow">On device</span>
+          ) : (
+            <button
+              type="button"
+              className="textLink caption grow truncate"
+              title="Change model"
+              aria-label={'Change model, ' + model}
+              disabled={!!pending}
+              onClick={() => setModal({type: 'aiSettings'})}
+            >
+              {model}
+            </button>
+          )}
           {pending ? (
             <Button size="small" leadingVisual={SquareFillIcon} onClick={stop}>
               Stop

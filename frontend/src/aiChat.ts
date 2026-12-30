@@ -1,7 +1,12 @@
 import './aiRuntime'
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context'
-import {createModels, createProvider} from '@earendil-works/pi-ai/models'
+import type {Api, Model} from '@earendil-works/pi-ai'
+import {anthropicMessagesApi} from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import {openAICompletionsApi} from '@earendil-works/pi-ai/api/openai-completions.lazy'
+import {openAIResponsesApi} from '@earendil-works/pi-ai/api/openai-responses.lazy'
+import {createModels, createProvider} from '@earendil-works/pi-ai/models'
+import {ANTHROPIC_MODELS} from '@earendil-works/pi-ai/providers/anthropic.models'
+import {OPENAI_MODELS} from '@earendil-works/pi-ai/providers/openai.models'
 import {
   createRegistry,
   defineExtension,
@@ -92,7 +97,53 @@ function requestError(status: number) {
   if (status >= 500) return `Model service unavailable (HTTP ${status}). Try again later.`
   if (!status) return 'Could not reach the model. Check the base URL and your connection.'
   if (status !== 200) return `Model request failed (HTTP ${status}). Check the base URL and model ID.`
-  return 'No complete answer received. Use a model that supports streaming Chat Completions.'
+  return 'No complete answer received. Check that the model supports the selected streaming API.'
+}
+
+const adapters = {openai: openAIResponsesApi, anthropic: anthropicMessagesApi, custom: openAICompletionsApi}
+
+function chatModel({provider, baseURL, model}: AISettings): Model<Api> {
+  const fallback = {
+    id: model,
+    name: model,
+    baseUrl: baseURL,
+    reasoning: false,
+    input: ['text' as const],
+    contextWindow: 32768,
+    maxTokens: 4096,
+    cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0},
+  }
+  // Replay only the current instructions and tools when switching between chat and ghpm commands.
+  if (provider === 'openai') {
+    const preset = Object.values(OPENAI_MODELS).find((m) => m.id === model)
+    return {
+      ...(preset ?? fallback),
+      provider,
+      api: 'openai-responses',
+      compat: {...preset?.compat, supportsMidConvoSystemMessages: false, supportsToolSearch: false},
+    }
+  }
+  if (provider === 'anthropic') {
+    const preset = Object.values(ANTHROPIC_MODELS).find((m) => m.id === model)
+    return {
+      ...(preset ?? fallback),
+      provider,
+      api: 'anthropic-messages',
+      // Use only the selected model and the standard Messages API.
+      compat: {
+        ...preset?.compat,
+        allowedFallbackModels: [],
+        supportsMidConvoSystemMessages: false,
+        supportsMidConvoEffort: false,
+      },
+    }
+  }
+  return {
+    ...fallback,
+    provider: 'project-desk',
+    api: 'openai-completions',
+    compat: {supportsUsageInStreaming: false, supportsStore: false},
+  }
 }
 
 export async function openChat(
@@ -103,14 +154,15 @@ export async function openChat(
   selection = '',
 ): Promise<AIChat> {
   const {baseURL, model, keepChat} = settings
-  const provider = 'project-desk'
-  const api = openAICompletionsApi()
+  const profile = chatModel(settings)
+  const provider = profile.provider
+  const api = adapters[settings.provider ?? 'custom']()
   const models = createModels()
   let status = 0
   // The SDK requires a non-empty credential even for a keyless local server.
   // chatRequest discards its headers and uses only the configured session.
   const send = (async (_: RequestInfo | URL, init: RequestInit = {}) => {
-    const response = await chatRequest(baseURL, init)
+    const response = await chatRequest(baseURL, init, settings.provider)
     status = response.status
     if (response.ok) return response
     // A provider error body may echo credentials. Do not put it in the transcript.
@@ -120,24 +172,11 @@ export async function openChat(
   models.setProvider(
     createProvider({
       id: provider,
-      auth: {apiKey: {name: provider, resolve: async () => ({auth: {apiKey: 'session'}})}},
-      models: [
-        {
-          provider,
-          baseUrl: baseURL,
-          id: model,
-          name: model,
-          api: 'openai-completions',
-          reasoning: false,
-          input: ['text'],
-          contextWindow: 32768,
-          maxTokens: 4096,
-          cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0},
-          compat: {supportsUsageInStreaming: false, supportsStore: false},
-        },
-      ],
+      // Pi interprets OpenAI keys without the sk- prefix as a ChatGPT sign-in.
+      auth: {apiKey: {name: provider, resolve: async () => ({auth: {apiKey: 'sk-placeholder'}})}},
+      models: [profile],
       api: {
-        ...api,
+        stream: (m, input, options) => api.stream(m, input, {...options, fetch: send}),
         streamSimple: (m, input, options) => api.streamSimple(m, input, {...options, fetch: send}),
       },
     }),
@@ -170,7 +209,9 @@ export async function openChat(
     const root = await harness.root(ctx)
     const {entries} = await root.context(ctx)
     // Scope metadata stays in Pi's local entry, outside the provider messages.
-    const scope = JSON.stringify([baseURL, model, canManage, selection])
+    const identity = [baseURL, model, canManage, selection]
+    if (provider !== 'project-desk') identity.push(provider)
+    const scope = JSON.stringify(identity)
     // Opening a saved conversation must never restart an interrupted request.
     let readOnly = keepChat && (await harness.inspect(ctx)).submissions.length > 0
     const history: ChatLine[] = []

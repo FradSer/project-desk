@@ -3,6 +3,7 @@ import * as runtime from 'mygo-runtime'
 import {Desktop} from './mygo'
 import * as project from './project'
 import {aiSession, canReuseAIKey, chatRequest, configureAI, disconnectAI, savedAI} from './aiSettings'
+import {preset, providers} from './aiProviders'
 
 const config = {baseURL: 'https://first.example/v1', model: 'demo', keepChat: true, tools: true}
 const next = {...config, baseURL: 'https://second.example/v1', tools: false}
@@ -13,6 +14,66 @@ afterEach(async () => {
   spyOn(project, 'remember').mockImplementation(() => {})
   if (aiSession()) await disconnectAI()
   mock.restore()
+})
+
+test('built-ins come before Custom and old Chat Completions settings keep their original endpoint', () => {
+  expect(Object.keys(providers)).toEqual(['openai', 'anthropic', 'custom'])
+  expect(savedAI()).toMatchObject(preset('openai'))
+  for (const id of ['openai', 'anthropic'] as const) {
+    const profile = providers[id]
+    expect(preset(id).model).toBe(profile.models[0].id)
+    expect(profile.models.every((m) => m.provider === id && m.baseUrl === profile.baseURL)).toBeTrue()
+  }
+  const read = spyOn(project, 'stored').mockReturnValue(config)
+  expect(savedAI()).toEqual({...config, provider: 'custom'})
+  read.mockReturnValue({...config, baseURL: providers.openai.baseURL})
+  expect(savedAI().provider).toBe('custom')
+  read.mockReturnValue({...config, provider: 'anthropic'})
+  expect(savedAI().baseURL).toBe(providers.anthropic.baseURL)
+})
+
+test('official providers require their own endpoint and key, even if a custom URL matches', async () => {
+  const save = spyOn(project, 'remember').mockImplementation(() => {})
+  const send = spyOn(globalThis, 'fetch').mockResolvedValue(new Response())
+  const openai = {...config, ...preset('openai'), keepChat: false}
+  const claude = {...openai, ...preset('anthropic')}
+  await expect(configureAI(openai, '')).rejects.toThrow('OpenAI API key')
+  await expect(configureAI({...openai, baseURL: config.baseURL}, 'fixture')).rejects.toThrow(
+    'provider address',
+  )
+  expect(save).not.toHaveBeenCalled()
+  await configureAI(openai, 'provider-fixture')
+  expect(canReuseAIKey(openai.baseURL, 'openai')).toBeTrue()
+  expect(canReuseAIKey(openai.baseURL, 'custom')).toBeFalse()
+  await expect(configureAI(claude, '')).rejects.toThrow('Anthropic API key')
+  await expect(chatRequest(openai.baseURL, {}, 'custom')).rejects.toThrow('Check AI settings')
+  await expect(chatRequest(claude.baseURL, {}, 'anthropic')).rejects.toThrow('Check AI settings')
+  expect(send).not.toHaveBeenCalled()
+  await configureAI({...openai, model: 'another-id'}, '')
+  expect(aiSession()?.hasKey).toBeTrue()
+  await configureAI({...openai, provider: 'custom'}, '')
+  await chatRequest(openai.baseURL, {}, 'custom')
+  expect(new Headers(send.mock.calls[0][1]?.headers).has('Authorization')).toBeFalse()
+  expect(JSON.stringify(save.mock.calls)).not.toContain('provider-fixture')
+})
+
+test('the desktop receives an explicit provider and only rebinds for the same endpoint on key rotation', async () => {
+  spyOn(project, 'remember').mockImplementation(() => {})
+  spyOn(runtime, 'isMyGo').mockReturnValue(true)
+  const bind = spyOn(Desktop, 'configureAI').mockResolvedValue(undefined)
+  const openai = {...config, ...preset('openai'), keepChat: false}
+  const claude = {...openai, ...preset('anthropic')}
+  await configureAI(openai, 'first')
+  await configureAI({...openai, model: 'another-model'}, '')
+  await configureAI(openai, 'rotated')
+  await configureAI(claude, 'second')
+  await disconnectAI()
+  expect(bind.mock.calls).toEqual([
+    ['openai', openai.baseURL, 'first'],
+    ['openai', openai.baseURL, 'rotated'],
+    ['anthropic', claude.baseURL, 'second'],
+    ['', '', ''],
+  ])
 })
 
 test('failed saves leave requests on the previous provider and key', async () => {

@@ -12,7 +12,7 @@ func TestConfigureAI(t *testing.T) {
 	for _, base := range []string{
 		"https://model.example/v1", "http://localhost:11434/v1", "http://127.0.0.1:8080", "http://[::1]:4000",
 	} {
-		if err := d.ConfigureAI(base, ""); err != nil {
+		if err := d.ConfigureAI("custom", base, ""); err != nil {
 			t.Errorf("Rejected %s: %v", base, err)
 		}
 	}
@@ -20,14 +20,72 @@ func TestConfigureAI(t *testing.T) {
 		"", "/v1", "https://", "file:///tmp", "http://model.example", "http://localhost.example",
 		"https://user:pass@model.example/v1", "https://model.example/v1?token=value", "https://model.example/v1#part",
 	} {
-		if d.ConfigureAI(base, "test-key") == nil {
+		if d.ConfigureAI("custom", base, "test-key") == nil {
 			t.Errorf("Accepted invalid URL %q", base)
 		}
 	}
 	for _, key := range []string{"bad\nkey", "bad key", "bad\x00key", strings.Repeat("x", 4097)} {
-		if d.ConfigureAI("https://model.example", key) == nil {
+		if d.ConfigureAI("custom", "https://model.example", key) == nil {
 			t.Error("Accepted an invalid API key")
 		}
+	}
+}
+
+func TestAIPresets(t *testing.T) {
+	const openAI = "https://api.openai.com/v1"
+	const anthropic = "https://api.anthropic.com"
+	d := &Desktop{session: "github-only"}
+	allow := d.aiFetch().Allow
+	for _, tc := range []struct {
+		provider, base, endpoint, authorization, key, version string
+	}{
+		{"openai", openAI, openAI + "/responses", "Bearer openai-key", "", ""},
+		{"anthropic", anthropic, anthropic + "/v1/messages", "", "anthropic-key", "2023-06-01"},
+		{"custom", openAI, openAI + "/chat/completions", "Bearer custom-key", "", ""},
+	} {
+		if err := d.ConfigureAI(tc.provider, tc.base, tc.provider+"-key"); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range []string{openAI + "/responses", anthropic + "/v1/messages", openAI + "/chat/completions", tc.endpoint + "?q=1"} {
+			r, _ := http.NewRequest(http.MethodPost, target, nil)
+			for _, header := range []string{"Authorization", "X-Api-Key", "Anthropic-Version", "Cookie"} {
+				r.Header.Set(header, "page-value")
+			}
+			if allow(r) != (target == tc.endpoint) {
+				t.Fatalf("%s: wrong access for %s", tc.provider, target)
+			}
+			if target == tc.endpoint && (r.Header.Get("Authorization") != tc.authorization ||
+				r.Header.Get("X-Api-Key") != tc.key || r.Header.Get("Anthropic-Version") != tc.version ||
+				r.Header.Get("Cookie") != "" || r.Header.Get("Content-Type") != "application/json" ||
+				r.Header.Get("Accept") != "text/event-stream") {
+				t.Errorf("%s: incorrect model headers", tc.provider)
+			}
+		}
+	}
+}
+
+func TestAIInvalidConfigurationPreservesSession(t *testing.T) {
+	const openAI = "https://api.openai.com/v1"
+	const anthropic = "https://api.anthropic.com"
+	d := &Desktop{}
+	if err := d.ConfigureAI("openai", openAI, "original"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ provider, base, key string }{
+		{"", "", "key"}, {"", openAI, ""}, {"unknown", openAI, "key"}, {"custom", "", ""},
+		{"openai", openAI, ""}, {"anthropic", anthropic, ""},
+		{"openai", openAI, "bad\nkey"}, {"anthropic", anthropic, "bad key"},
+		{"openai", anthropic, "key"}, {"anthropic", openAI, "key"},
+		{"openai", openAI + "/", "key"}, {"anthropic", anthropic + "/v1", "key"},
+		{"openai", "https://api.openai.com.example/v1", "key"}, {"anthropic", anthropic + ".example", "key"},
+	} {
+		if d.ConfigureAI(tc.provider, tc.base, tc.key) == nil {
+			t.Errorf("Accepted invalid provider %q or configuration for %q", tc.provider, tc.base)
+		}
+	}
+	r, _ := http.NewRequest(http.MethodPost, openAI+"/responses", nil)
+	if !d.aiFetch().Allow(r) || r.Header.Get("Authorization") != "Bearer original" {
+		t.Fatal("Invalid configuration changed the active session")
 	}
 }
 
@@ -45,7 +103,7 @@ func TestAIEndpointAndSession(t *testing.T) {
 	if allow(chat()) {
 		t.Fatal("Fetch was enabled before configuration")
 	}
-	if err := d.ConfigureAI(base+"/", "model-only"); err != nil {
+	if err := d.ConfigureAI("custom", base+"/", "model-only"); err != nil {
 		t.Fatal(err)
 	}
 	for _, target := range []string{
@@ -68,7 +126,7 @@ func TestAIEndpointAndSession(t *testing.T) {
 		t.Fatal("Incorrect request headers")
 	}
 	const local = "http://localhost:1234/v1"
-	if err := d.ConfigureAI(local, ""); err != nil {
+	if err := d.ConfigureAI("custom", local, ""); err != nil {
 		t.Fatal(err)
 	}
 	if allow(chat()) {
@@ -79,7 +137,7 @@ func TestAIEndpointAndSession(t *testing.T) {
 	if !allow(r) || r.Header.Get("Authorization") != "" {
 		t.Fatal("A keyless server received credentials")
 	}
-	if err := d.ConfigureAI("", ""); err != nil || allow(r) || d.aiKey != "" || d.session != "github-only" {
+	if err := d.ConfigureAI("", "", ""); err != nil || allow(r) || d.aiKey != "" || d.session != "github-only" {
 		t.Fatal("Clearing AI must disable fetch and leave GitHub credentials alone")
 	}
 }
@@ -97,7 +155,7 @@ func TestAINoRedirect(t *testing.T) {
 	}))
 	defer server.Close()
 	d := &Desktop{}
-	if err := d.ConfigureAI(server.URL+"/v1", "test-key"); err != nil {
+	if err := d.ConfigureAI("custom", server.URL+"/v1", "test-key"); err != nil {
 		t.Fatal(err)
 	}
 	opts := d.aiFetch()

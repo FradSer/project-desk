@@ -14,6 +14,7 @@ import {
 } from '@primer/octicons-react'
 import {AIComposer} from './AIComposer'
 import {AIReviewDialog, AISettingsDialog} from './AIDialog'
+import {listedModel} from './aiProviders'
 import {mentionedItems} from './aiReferences'
 import {aiSession} from './aiSettings'
 import {useThreads} from './aiThreads'
@@ -350,7 +351,9 @@ export function Assistant() {
                     {context.count < context.total && ' · partial snapshot'}
                     {chat.selectedItem?.number && ' · #' + chat.selectedItem.number}
                   </summary>
-                  <p className="caption promptCopy">Shared with {new URL(config.baseURL).host} when you ask.</p>
+                  <p className="caption promptCopy">
+                    Shared with {new URL(config.baseURL).host} when you ask.
+                  </p>
                   <textarea
                     className="input"
                     rows={5}
@@ -376,7 +379,7 @@ export function Assistant() {
                   <AIComposer
                     key={'input-' + thread.id}
                     chat={chat}
-                    model={canAsk || thread.pending ? config.model : undefined}
+                    model={canAsk || thread.pending ? (listedModel(config)?.name ?? config.model) : undefined}
                   />
                 </>
               )}

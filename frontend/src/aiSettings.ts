@@ -2,11 +2,19 @@ import {isMyGo} from 'mygo-runtime'
 import {fetch as desktopFetch} from '@mygo-plugins/fetch'
 import {Desktop} from './mygo'
 import {remember, stored} from './project'
+import {preset, providers, type AIProvider} from './aiProviders'
 
-export type AISettings = {baseURL: string; model: string; keepChat: boolean; tools: boolean}
+// Settings saved before provider selection used the Chat Completions protocol.
+export type AISettings = {
+  provider?: AIProvider
+  baseURL: string
+  model: string
+  keepChat: boolean
+  tools: boolean
+}
 export type ResetAI = (forget: boolean, apply: () => Promise<void>) => Promise<void>
 const settingsKey = 'desk:ai'
-const defaults: AISettings = {baseURL: 'https://api.openai.com/v1', model: '', keepChat: false, tools: true}
+const defaults: AISettings = {...preset('openai'), keepChat: false, tools: true}
 let session: (AISettings & {hasKey: boolean}) | undefined
 let browserKey = ''
 let changing = false
@@ -26,7 +34,12 @@ function reserveHistory(locks: LockManager) {
 }
 
 export const aiSession = () => session
-export const savedAI = () => session ?? stored(settingsKey, defaults)
+export function savedAI(): AISettings {
+  const saved = session ?? stored(settingsKey, defaults)
+  if (!saved.provider || !Object.hasOwn(providers, saved.provider)) return {...saved, provider: 'custom'}
+  if (saved.provider === 'custom') return saved
+  return {...saved, baseURL: providers[saved.provider].baseURL}
+}
 
 export class AIHistoryChanged extends Error {
   constructor(readonly keepChat: boolean) {
@@ -51,21 +64,35 @@ export function aiBaseURL(input: string) {
   return url.href.replace(/\/+$/, '').replace(/\/chat\/completions$/, '')
 }
 
-export function canReuseAIKey(input: string) {
+export function canReuseAIKey(input: string, provider: AIProvider = 'custom') {
   try {
-    return !!session?.hasKey && session.baseURL === aiBaseURL(input)
+    return (
+      !!session?.hasKey && (session.provider ?? 'custom') === provider && session.baseURL === aiBaseURL(input)
+    )
   } catch {
     return false
   }
 }
 
 export async function configureAI(input: AISettings, key: string, reset?: ResetAI, seenHistory?: boolean) {
+  const provider = input.provider ?? 'custom'
+  if (!Object.hasOwn(providers, provider)) throw Error('Choose a model provider.')
   const baseURL = aiBaseURL(input.baseURL)
+  if (provider !== 'custom' && baseURL !== providers[provider].baseURL)
+    throw Error('Check the provider address.')
   const model = input.model.trim()
   if (!model || /[\r\n]/.test(model)) throw Error('Enter a model ID.')
   key = key.trim()
   if (key.length > 4096 || /[^!-~]/.test(key)) throw Error('Invalid API key format.')
-  const settings = {baseURL, model, keepChat: input.keepChat, tools: input.tools}
+  if (!key && provider !== 'custom' && !canReuseAIKey(baseURL, provider))
+    throw Error('Enter your ' + providers[provider].name + ' API key.')
+  const settings = {
+    baseURL,
+    model,
+    keepChat: input.keepChat,
+    tools: input.tools,
+    ...(input.provider && {provider}),
+  }
   await changeAI(settings, key, reset, seenHistory)
 }
 
@@ -80,13 +107,18 @@ async function changeAI(
   seenHistory?: boolean,
 ) {
   if (changing) throw Error('Wait for the current AI settings change to finish.')
-  const keepKey = !!session?.hasKey && session.baseURL === settings?.baseURL && !key
+  const keepKey = !!settings && !key && canReuseAIKey(settings.baseURL, settings.provider)
 
   // Publish the replacement session only after cleanup, storage and the bridge succeed.
   let applied = false
   async function apply() {
     if (!keepKey) {
-      if (isMyGo()) await Desktop.configureAI(settings?.baseURL ?? '', key)
+      if (isMyGo())
+        await Desktop.configureAI(
+          settings ? (settings.provider ?? 'custom') : '',
+          settings?.baseURL ?? '',
+          key,
+        )
       else browserKey = key
     }
     session = settings && {...settings, hasKey: keepKey || !!key}
@@ -105,6 +137,7 @@ async function changeAI(
       forget ||
       !session ||
       !settings ||
+      (session.provider ?? 'custom') !== (settings.provider ?? 'custom') ||
       session.baseURL !== settings.baseURL ||
       session.model !== settings.model ||
       session.tools !== settings.tools ||
@@ -131,13 +164,20 @@ async function changeAI(
 
 // Pi supplies the request body and cancellation signal. Keep authentication out of
 // both Pi's transcript and the SDK's headers. The native bridge adds its own key.
-export async function chatRequest(baseURL: string, init: RequestInit) {
-  if (!session || baseURL !== session.baseURL) throw Error('Check AI settings before sending.')
+export async function chatRequest(baseURL: string, init: RequestInit, provider: AIProvider = 'custom') {
+  if (!session || baseURL !== session.baseURL || (session.provider ?? 'custom') !== provider)
+    throw Error('Check AI settings before sending.')
   const headers = new Headers({'Content-Type': 'application/json', Accept: 'text/event-stream'})
   const native = isMyGo()
-  if (!native && browserKey) headers.set('Authorization', 'Bearer ' + browserKey)
+  if (!native && browserKey) {
+    if (provider === 'anthropic') {
+      headers.set('x-api-key', browserKey)
+      headers.set('anthropic-version', '2023-06-01')
+      headers.set('anthropic-dangerous-direct-browser-access', 'true')
+    } else headers.set('Authorization', 'Bearer ' + browserKey)
+  }
   const send = native ? desktopFetch : fetch
-  return send(baseURL + '/chat/completions', {
+  return send(baseURL + providers[provider].path, {
     method: 'POST',
     headers,
     body: init.body,

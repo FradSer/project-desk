@@ -43,7 +43,15 @@ For an existing CLI session, use `gh auth refresh -h github.com -s read:project`
 
 The v0.1.0 download predates the assistant. [Build from source](#build-from-source) to try it in Orbit.
 
-Click the chat button in the lower-right corner or press **⌘ J**. Under **AI settings**, enter your provider's base URL (for example, `https://api.openai.com/v1`), API key and exact model ID. Use a streaming OpenAI-compatible Chat Completions endpoint. Local servers can use HTTP on loopback, such as `http://127.0.0.1:8080/v1`, and can leave the key blank. The browser sample also requires CORS. Turn off project tools for a model without function calling.
+Click the chat button in the lower-right corner or press **⌘ J**. Choose a provider in [**AI settings**](docs/ai-settings.png).
+
+| Provider | Setup |
+| --- | --- |
+| **OpenAI** | Choose a model and enter an OpenAI API key. Uses the [Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses). |
+| **Anthropic** | Choose a Claude model and enter an Anthropic API key. Uses the [Messages API](https://platform.claude.com/docs/en/api/messages/create). |
+| **Custom** | Enter the base URL and model ID for a streaming OpenAI-compatible Chat Completions server. Local servers can use HTTP on loopback, such as `http://127.0.0.1:8080/v1`, and can omit the key. |
+
+Choose **Other model ID…** if your OpenAI or Anthropic model is missing from the list. Click the model name below the chat box to switch. Changing providers clears the key. Earlier Chat Completions settings open under **Custom**. Turn off project tools for a model without function calling. The browser sample also requires CORS.
 
 1. Filter a view or select rows by number. Expand the view name in chat to preview the data sent to your provider when you ask. Large views are limited to 24,000 characters and show how many items fit.
 2. Type `/` for skills, or try “Which issues should we prioritize for the next sprint?” Press **Enter** to send or **Shift Enter** for a new line. Use **Skills** to save a reusable prompt locally for this project.
