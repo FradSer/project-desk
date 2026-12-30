@@ -28,6 +28,14 @@ function reserveHistory(locks: LockManager) {
 export const aiSession = () => session
 export const savedAI = () => session ?? stored(settingsKey, defaults)
 
+export class AIHistoryChanged extends Error {
+  constructor(readonly keepChat: boolean) {
+    super(
+      'Chat history settings changed in another window. Review the updated history option before continuing.',
+    )
+  }
+}
+
 export function aiBaseURL(input: string) {
   let url: URL
   try {
@@ -51,32 +59,28 @@ export function canReuseAIKey(input: string) {
   }
 }
 
-export async function configureAI(input: AISettings, key: string, reset?: ResetAI) {
+export async function configureAI(input: AISettings, key: string, reset?: ResetAI, seenHistory?: boolean) {
   const baseURL = aiBaseURL(input.baseURL)
   const model = input.model.trim()
   if (!model || /[\r\n]/.test(model)) throw Error('Enter a model ID.')
   key = key.trim()
   if (key.length > 4096 || /[^!-~]/.test(key)) throw Error('Invalid API key format.')
   const settings = {baseURL, model, keepChat: input.keepChat, tools: input.tools}
-  await changeAI(settings, key, reset)
+  await changeAI(settings, key, reset, seenHistory)
 }
 
-export function disconnectAI(reset?: ResetAI) {
-  return changeAI(undefined, '', reset)
+export function disconnectAI(reset?: ResetAI, seenHistory?: boolean) {
+  return changeAI(undefined, '', reset, seenHistory)
 }
 
-async function changeAI(settings: AISettings | undefined, key: string, reset?: ResetAI) {
+async function changeAI(
+  settings: AISettings | undefined,
+  key: string,
+  reset?: ResetAI,
+  seenHistory?: boolean,
+) {
   if (changing) throw Error('Wait for the current AI settings change to finish.')
-  const previous = stored<AISettings | undefined>(settingsKey, undefined)
-  const forget = !!(session ?? previous)?.keepChat && !settings?.keepChat
   const keepKey = !!session?.hasKey && session.baseURL === settings?.baseURL && !key
-  const changed =
-    !session ||
-    !settings ||
-    session.baseURL !== settings.baseURL ||
-    session.model !== settings.model ||
-    session.tools !== settings.tools ||
-    session.keepChat !== settings.keepChat
 
   // Publish the replacement session only after cleanup, storage and the bridge succeed.
   let applied = false
@@ -91,12 +95,26 @@ async function changeAI(settings: AISettings | undefined, key: string, reset?: R
   changing = true
   try {
     const locks = globalThis.navigator?.locks
-    if (locks && !releaseHistory && (settings?.keepChat || previous?.keepChat || forget))
-      releaseHistory = await reserveHistory(locks)
+    if (locks && !releaseHistory) releaseHistory = await reserveHistory(locks)
+    // A different window can enable history after this form opens, even while we wait for the lock.
+    const previous = stored<AISettings | undefined>(settingsKey, undefined)
+    const savedHistory = !!previous?.keepChat
+    if (seenHistory !== undefined && seenHistory !== savedHistory) throw new AIHistoryChanged(savedHistory)
+    const forget = (savedHistory || !!session?.keepChat) && !settings?.keepChat
+    const changed =
+      forget ||
+      !session ||
+      !settings ||
+      session.baseURL !== settings.baseURL ||
+      session.model !== settings.model ||
+      session.tools !== settings.tools ||
+      session.keepChat !== settings.keepChat
+    // Existing in-memory sessions already enforce their own scope and resume when settings match.
+    const preserveMemory = session?.keepChat === false && settings?.keepChat === false && !forget
     // Detect unavailable settings storage before deleting any saved data.
     if (changed) remember(settingsKey, settings)
     try {
-      if (changed && reset) await reset(forget, apply)
+      if (changed && reset && !preserveMemory) await reset(forget, apply)
       else await apply()
     } catch (error) {
       if (changed && !applied) remember(settingsKey, previous)

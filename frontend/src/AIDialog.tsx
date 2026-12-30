@@ -1,5 +1,6 @@
 import {useRef, useState} from 'react'
 import {
+  AIHistoryChanged,
   aiSession,
   canReuseAIKey,
   configureAI,
@@ -22,19 +23,26 @@ export function AISettingsDialog({
   busy,
 }: Close & {reset: ResetAI; setup: boolean; busy: boolean}) {
   const url = useRef<HTMLInputElement>(null)
-  const previous = savedAI()
   const [config, setConfig] = useState<AISettings>(savedAI)
+  const [seenHistory, setSeenHistory] = useState(config.keepChat)
   const key = useRef<HTMLInputElement>(null)
   const current = aiSession()
   const reuse = canReuseAIKey(config.baseURL)
   const {handle, setNotice, setAIOpen, prompt} = useDesk()
+  function checkHistory(error: unknown): never {
+    if (error instanceof AIHistoryChanged) {
+      setSeenHistory(error.keepChat)
+      setConfig((old) => ({...old, keepChat: error.keepChat}))
+    }
+    throw error
+  }
   function disconnect() {
     const clear = async () => {
-      await disconnectAI(reset)
+      await disconnectAI(reset, seenHistory).catch(checkHistory)
       setAIOpen(false)
       setNotice('AI disconnected')
     }
-    if (previous.keepChat) {
+    if (seenHistory) {
       prompt({
         title: 'Disconnect AI?',
         label: 'Disconnect and delete chats',
@@ -50,7 +58,7 @@ export function AISettingsDialog({
     }
   }
   async function save() {
-    await configureAI(config, key.current?.value || '', reset)
+    await configureAI(config, key.current?.value || '', reset, seenHistory).catch(checkHistory)
     if (setup) setAIOpen(true)
     else setNotice('AI settings saved')
   }
@@ -117,7 +125,7 @@ export function AISettingsDialog({
           />
           Save chats and their project data on this device
         </label>
-        {previous.keepChat && !config.keepChat && (
+        {seenHistory && !config.keepChat && (
           <span className="caption">Saving will delete saved chats for all projects on this device.</span>
         )}
         {busy && <span className="caption">Wait for active replies to finish before changing settings.</span>}

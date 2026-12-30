@@ -2,7 +2,7 @@ import {afterEach, expect, mock, spyOn, test} from 'bun:test'
 import * as runtime from 'mygo-runtime'
 import {Desktop} from './mygo'
 import * as project from './project'
-import {aiSession, canReuseAIKey, chatRequest, configureAI, disconnectAI} from './aiSettings'
+import {aiSession, canReuseAIKey, chatRequest, configureAI, disconnectAI, savedAI} from './aiSettings'
 
 const config = {baseURL: 'https://first.example/v1', model: 'demo', keepChat: true, tools: true}
 const next = {...config, baseURL: 'https://second.example/v1', tools: false}
@@ -93,16 +93,61 @@ test('invalid input, normalized settings and key rotation leave active chats alo
   expect(clear).not.toHaveBeenCalled()
 })
 
+test('changing models or tools in memory preserves the sessions and never writes a chat index', async () => {
+  const memory = {...config, keepChat: false}
+  const save = spyOn(project, 'remember').mockImplementation(() => {})
+  const clear = reset()
+  await configureAI(memory, '')
+  for (const settings of [{...memory, model: 'other'}, {...memory, tools: false}, memory]) {
+    await configureAI(settings, '', clear, false)
+    expect(aiSession()).toMatchObject(settings)
+  }
+  expect(clear).not.toHaveBeenCalled()
+  expect(save.mock.calls.every(([key]) => key === 'desk:ai')).toBeTrue()
+})
+
+test('a stale form cannot delete chats saved in another tab before the history lock is granted', async () => {
+  const stored = spyOn(project, 'stored').mockReturnValue({...config, keepChat: false})
+  const save = spyOn(project, 'remember').mockImplementation(() => {})
+  const form = savedAI()
+  const clear = reset()
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'locks')
+  const request = mock(
+    async (_: string, _options: LockOptions, callback: LockGrantedCallback<Promise<void>>) => {
+      // The other tab has enabled history and released the lock since the form was opened.
+      stored.mockReturnValue(config)
+      await callback({name: 'test', mode: 'exclusive'})
+    },
+  )
+  Object.defineProperty(navigator, 'locks', {configurable: true, value: {request}})
+  try {
+    await expect(configureAI(form, '', clear, form.keepChat)).rejects.toMatchObject({keepChat: true})
+    await expect(disconnectAI(clear, form.keepChat)).rejects.toThrow('another window')
+    expect(clear).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    expect(aiSession()).toBeUndefined()
+    // Only disabling the updated checkbox is an explicit decision to delete history.
+    await configureAI(form, '', clear, true)
+    expect(clear.mock.calls.map(([forget]) => forget)).toEqual([true])
+    expect(request).toHaveBeenCalledTimes(3)
+  } finally {
+    if (descriptor) Object.defineProperty(navigator, 'locks', descriptor)
+    else Reflect.deleteProperty(navigator, 'locks')
+  }
+})
+
 test('a second browser window cannot mutate a busy history and disconnect releases ownership', async () => {
   const save = spyOn(project, 'remember').mockImplementation(() => {})
   const descriptor = Object.getOwnPropertyDescriptor(navigator, 'locks')
   let available = false
   let released = false
-  const request = mock(async (_: string, options: LockOptions, callback: LockGrantedCallback<Promise<void>>) => {
-    expect(options.ifAvailable).toBeTrue()
-    await callback(available ? {name: 'test', mode: 'exclusive'} : null)
-    released = true
-  })
+  const request = mock(
+    async (_: string, options: LockOptions, callback: LockGrantedCallback<Promise<void>>) => {
+      expect(options.ifAvailable).toBeTrue()
+      await callback(available ? {name: 'test', mode: 'exclusive'} : null)
+      released = true
+    },
+  )
   Object.defineProperty(navigator, 'locks', {configurable: true, value: {request}})
   try {
     await expect(configureAI(config, 'key')).rejects.toThrow('another window')
