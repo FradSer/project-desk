@@ -249,16 +249,8 @@ export async function openChat(
         if (!retry) history.push({role: 'user', text: question})
         signal.addEventListener('abort', stop, {once: true})
         if (signal.aborted) stop()
-        let done = await submission.wait(ctx)
+        const done = await submission.wait(ctx)
         signal.throwIfAborted()
-        // A blank or length-limited text response counts as a completed turn in Pi.
-        // In this case continue made no model request, so resubmit the input once.
-        if (retry && done.status === 'unanswered' && done.reason === 'nothing_to_answer') {
-          const again = await root.submit({type: 'input', content: question, entry: {kind: 'desk.retry'}}, ctx)
-          if (signal.aborted) stop()
-          done = await again.wait(ctx)
-          signal.throwIfAborted()
-        }
         if (rejection) throw rejection
         if (done.status === 'unanswered' && done.reason === 'turn_limit')
           throw Error('The model proposed an invalid change. Ask for one batch using the available fields.')
@@ -270,9 +262,17 @@ export async function openChat(
         const entry = (await root.context(ctx)).entries.find((e) => e.id === done.answer)
         const answer = entry?.model?.[0]
         if (answer?.role !== 'assistant') throw Error(requestError(status))
-        if (answer.stopReason === 'length') throw Error('The answer was cut off. Try a more specific question.')
         const text = textOf(answer.content)
-        if (!text) throw Error(requestError(status))
+        if (answer.stopReason === 'length' || !text) {
+          // Pi considers these answers final. Omit them durably so a retry continues the original input.
+          const edit = await root.submit(
+            {type: 'write', entry: {kind: 'desk.incomplete', edits: [{action: 'omit', target: done.answer}]}},
+            ctx,
+          )
+          await edit.wait(ctx)
+          if (answer.stopReason === 'length') throw Error('The answer was cut off. Try a more specific question.')
+          throw Error(requestError(status))
+        }
         history.push({role: 'assistant', text})
         return undefined
       } finally {

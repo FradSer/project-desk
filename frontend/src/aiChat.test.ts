@@ -61,10 +61,11 @@ for (const reason of ['length', 'stop']) {
   test(
     'retry makes one new request after ' + (reason === 'length' ? 'truncated text' : 'blank text'),
     async () => {
-      let calls = 0
+      const requests: {role: string; content: unknown}[][] = []
       const app = await setup(
-        () => {
-          if (++calls === 1)
+        async (request) => {
+          requests.push((await request.json()).messages)
+          if (requests.length === 1)
             return stream({
               index: 0,
               delta: {content: reason === 'length' ? 'Partial' : ' '},
@@ -78,12 +79,19 @@ for (const reason of ['length', 'stop']) {
       const ask = () => app.chat.ask(question, () => {}, new AbortController().signal)
       try {
         await expect(ask()).rejects.toThrow(reason === 'length' ? 'cut off' : 'No complete answer')
-        expect(calls).toBe(1)
+        expect(requests).toHaveLength(1)
         if (reason === 'length') await app.reopen()
         await ask()
-        expect(calls).toBe(2)
+        expect(requests).toHaveLength(2)
+        expect(requests[1]).toEqual(requests[0])
         await app.reopen()
         expect(app.chat.history.map((line) => line.text)).toEqual([question, 'Complete'])
+        await app.chat.ask('Follow-up', () => {}, new AbortController().signal)
+        expect(requests[2]).toEqual([
+          ...requests[0],
+          {role: 'assistant', content: 'Complete'},
+          {role: 'user', content: 'Follow-up'},
+        ])
       } finally {
         await app.close()
       }
