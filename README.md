@@ -41,7 +41,7 @@ For an existing CLI session, use `gh auth refresh -h github.com -s read:project`
 
 ## Ask AI
 
-The v0.1.0 download predates the assistant. [Build from source](#build-from-source) to try it in Orbit.
+Ask about your current view and review proposed edits before applying them. [@Boe-1115](https://github.com/Boe-1115) contributed the original assistant in [PR #3](https://github.com/FradSer/project-desk/pull/3). Project Desk v0.2.0 includes [all five original commits](https://github.com/FradSer/project-desk/pull/3/commits).
 
 Click the chat button in the lower-right corner or press **⌘ J**. Choose a provider in [**AI settings**](docs/ai-settings.png).
 
