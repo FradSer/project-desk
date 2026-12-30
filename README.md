@@ -41,6 +41,8 @@ For an existing CLI session, use `gh auth refresh -h github.com -s read:project`
 
 ## Ask AI
 
+The v0.1.0 download predates the assistant. [Build from source](#build-from-source) to try it in Orbit.
+
 Click the chat button in the lower-right corner or press **⌘ J**. Under **AI settings**, enter your provider's base URL (for example, `https://api.openai.com/v1`), API key and exact model ID. Use a streaming OpenAI-compatible Chat Completions endpoint. Local servers can use HTTP on loopback, such as `http://127.0.0.1:8080/v1`, and can leave the key blank. The browser sample also requires CORS. Turn off project tools for a model without function calling.
 
 1. Filter a view or select rows by number. Expand the view name in chat to preview the data sent to your provider when you ask. Large views are limited to 24,000 characters and show how many items fit.
@@ -54,6 +56,23 @@ Minimize the chat while a reply streams, start another chat with **+**, or retur
 [Pi Durable](https://pi.dev/durable) keeps chats in memory by default. Local history is opt-in and scoped to the project and viewer. Only one browser window can use saved history at a time. If the view, selected items, permissions or model settings change, the previous chat opens for reading only. Restore the original context to continue, or start a new chat with the current items. Turning history off deletes saved chats on this device. Your API key stays in memory until you disconnect or quit. The app keeps its GitHub credential separate from model requests.
 
 The bundled [project management skill](skills/github-projects/SKILL.md) draws on [GitHub Projects guidance](https://github.com/github/awesome-copilot/blob/main/skills/github-issues/references/projects.md) and the PM Skills workflows for [prioritization](https://github.com/phuryn/pm-skills/blob/main/pm-product-discovery/skills/prioritize-features/SKILL.md) and [sprint planning](https://github.com/phuryn/pm-skills/blob/main/pm-execution/skills/sprint-plan/SKILL.md).
+
+### Try ghpm in Orbit
+
+[Watch the 28-second walkthrough](https://github.com/user-attachments/assets/71aaa8b5-fe09-4806-a35d-8855dc104fd2). It uses Orbit and simulated model replies. After a workload check and a recommendation, cancel the proposed edit to keep `#102` in **Todo**. Reopen the review and choose **Apply locally** to move it to **In Progress**.
+
+Open **Skills** or type `/` in chat. To try the first three commands without a provider, choose **Use local skills without a model** in AI settings.
+
+| Command | What happens |
+| --- | --- |
+| `/ghpm-init` | Inspect project fields, access and saved views on this device. |
+| `/ghpm-status` | Count visible work by status and assignee. Select rows first to narrow the report. |
+| `/ghpm-view priority:High` | Preview a local filter and choose **Apply filter**. Use `/ghpm-view Board` to open a saved view. |
+| `/ghpm-suggest A task for Alex` | Ask the model to recommend work from the shared rows. Open the referenced item to check its reasoning. |
+| `/ghpm-work #102` | Draft a plan and review it in the issue's comment editor. |
+| `/ghpm-issue Support offline resume` | Review the proposed title and description, then choose a repository or save a project draft. |
+
+Project Desk bundles [ghpm](https://github.com/jackchuka/ghpm/tree/d2f4686f6673400906c86d79afa12515d9748e14/skills), its [shared references](resources/ghpm/skills/ghpm-shared) and [MIT license](resources/ghpm/LICENSE). Local reports include all visible items in scope. Model requests use the previewed rows, conversation and planning instructions. These six commands never run shell commands or write to GitHub on their own.
 
 ## Work with items
 
