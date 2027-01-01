@@ -1,0 +1,109 @@
+name: Build Project Desk
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and package universal app
+    runs-on: macos-26
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install Bun 1.4.5
+        working-directory: ${{ runner.temp }}
+        run: |
+          test "$(uname -m)" = arm64
+          curl --fail --location --retry 3 --proto '=https' -o bun.zip \
+            https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-darwin-aarch64.zip
+          echo "b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10  bun.zip" | shasum -a 256 -c -
+          ditto -x -k bun.zip .
+          echo "$PWD/bun-darwin-aarch64" >> "$GITHUB_PATH"
+      - name: Test and build without signing credentials
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          go vet ./...
+          go tool mygo vet
+          go tool mygo build -platform darwin/universal -skip-dmg -sign -
+          git diff --exit-code
+      - name: Archive the app and the exact source commit
+        id: package
+        run: |
+          version=$(plutil -extract version raw mygo.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$version" = "$(plutil -extract version raw package.json)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir build/artifacts
+          git archive --format=zip --prefix=project-desk/ -o "build/artifacts/project-desk-$version-source.zip" "$GITHUB_SHA"
+          cd build/darwin-universal
+          zip -q -r -X "../artifacts/project-desk-$version-universal-adhoc.zip" "Project Desk.app"
+          cd ../artifacts
+          shasum -a 256 project-desk-*.zip > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: project-desk-${{ steps.package.outputs.version }}-test-universal-${{ github.run_attempt }}
+          path: build/artifacts/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  verify:
+    name: Verify packaged app and source
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+      - name: Verify both archives and launch the packaged app
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          shasum -a 256 -c SHA256SUMS
+          ditto -x -k "project-desk-$VERSION-universal-adhoc.zip" .
+          ditto -x -k "project-desk-$VERSION-source.zip" .
+          app="Project Desk.app"
+          exe="$app/Contents/MacOS/Project Desk"
+          plist="$app/Contents/Info.plist"
+          codesign --verify --all-architectures --deep --strict -R='identifier "app.fradser.projectdesk"' "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$VERSION"
+          test "$(plutil -extract version raw project-desk/mygo.json)" = "$VERSION"
+          test "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = 13.3
+          archs=$(lipo -archs "$exe")
+          [[ "$archs" == "arm64 x86_64" || "$archs" == "x86_64 arm64" ]]
+          diff -qr project-desk/resources/ghpm "$app/Contents/Resources/ghpm"
+          cmp "project-desk/resources/Third-Party Notices.txt" "$app/Contents/Resources/Third-Party Notices.txt"
+          "$exe" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 6
+          kill -0 "$pid"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: project-desk/go.mod
+          cache: false
+      - name: Run race checks from the extracted source
+        working-directory: project-desk
+        run: |
+          go test -race ./...
+          go mod verify
