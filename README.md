@@ -140,7 +140,7 @@ The Go bridge uses [GitHub GraphQL](https://docs.github.com/en/issues/planning-a
 
 ## Build from source
 
-Use Go 1.27.5, Bun 1.4 and a Mac with Xcode and Icon Composer for a universal build. Run these commands in the directory containing `mygo.json`.
+Use Go 1.27.5, Bun 1.4 and a Mac with Xcode 27 for a universal build. Earlier versions of Xcode can fail to compile the glass icon, leaving only the flat fallback. Run these commands in the directory containing `mygo.json`.
 
 ```sh
 bun install --frozen-lockfile
