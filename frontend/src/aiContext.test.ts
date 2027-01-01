@@ -197,6 +197,11 @@ test('AI respects hidden board columns, including the empty column', () => {
   expect(result.fields.map((f) => f.name)).toEqual(['Status', 'Priority'])
   expect(JSON.parse(result.text.split('\n')[1]).fields).toEqual({Status: 'In Progress', Priority: 'High'})
   expect(buildAIContext(p, board, [a, b, c], [a.id]).count).toBe(0)
+  const focused = buildAIContext(p, board, p.items, {itemId: a.id}, false)
+  expect(focused.itemIds).toEqual([a.id])
+  expect(focused.fields).toEqual([])
+  expect(focused.text).not.toContain(b.title)
+  expect(buildAIContext(p, board, p.items, [a.id], false).count).toBe(0)
 })
 
 test('Board cards show short repository names unless the full Repository field is visible', () => {

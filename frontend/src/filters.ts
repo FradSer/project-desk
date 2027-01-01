@@ -101,7 +101,7 @@ export function displayValues(item: Item, fieldName: string, fields: Field[]): s
 type Term = {key: string; args: string[]; negative: boolean}
 
 // Split only outside quotes, so label:"a,b",c and "start date":>=@today both work.
-function terms(filter: string) {
+export function terms(filter: string) {
   const parsed: Term[] = []
   let key = '',
     value = '',

@@ -17,7 +17,7 @@ import {
   TrashIcon,
   XIcon,
 } from '@primer/octicons-react'
-import type {Comment, Item, Link} from './model'
+import type {Item, Link} from './model'
 import {useDesk} from './desk'
 import type {ItemLayer} from './panels'
 import {itemReferences} from './aiReferences'
@@ -31,8 +31,6 @@ import {Markdown, MarkdownEditor} from './Markdown'
 import {Sidebar} from './Sidebar'
 import {IssuePeek} from './IssuePeek'
 import {ItemSummary, type SummaryStore} from './ItemSummary'
-
-type SampleItem = Item & {comments?: Comment[]}
 
 function State({item}: {item: Item}) {
   const pr = item.kind === 'PullRequest'
@@ -97,7 +95,7 @@ export const ItemPanel = memo(function ItemPanel({
   )
   const children =
     live && data ? data.children : p.items.filter((c) => c.parent?.id === item.contentId).map(toLink)
-  const comments = live ? (data?.comments ?? []) : ((item as SampleItem).comments ?? [])
+  const comments = live ? (data?.comments ?? []) : (item.comments ?? [])
   const total = live && !data ? (item.progress?.total ?? children.length) : children.length
   const completed =
     live && !data ? (item.progress?.completed ?? 0) : children.filter((c) => c.state === 'CLOSED').length
@@ -200,7 +198,7 @@ export const ItemPanel = memo(function ItemPanel({
     if (
       await handle(() =>
         commit(async (project, remote) => {
-          const current: SampleItem = getItem(project, item.id)
+          const current = getItem(project, item.id)
           if (remote) await comment(current, reply)
           else {
             current.comments ??= []

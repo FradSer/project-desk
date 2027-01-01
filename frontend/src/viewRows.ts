@@ -31,6 +31,15 @@ export function sliceItems(items: Item[], fields: Field[], by?: string, slice?: 
   })
 }
 
+export type ViewState = {slice?: string; expanded?: Set<string>; collapsed?: Set<string>}
+
+// Reapply the same local slice and disclosure state to newly fetched GitHub data.
+export function currentViewRows(p: Project, view: View, state: ViewState = {}) {
+  const {slice, expanded = new Set<string>(), collapsed = new Set<string>()} = state
+  const matches = viewResults(p, view.filter, view.sort)
+  return viewRows(p, view, sliceItems(matches, p.fields, view.slice, slice), expanded, collapsed)
+}
+
 export function boardRows(p: Project, view: View, items: Item[], moving?: Item) {
   const column = columnField(p, view)
   if (!column) return

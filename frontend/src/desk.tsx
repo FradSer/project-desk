@@ -108,12 +108,7 @@ export function useDeskState(session: ActiveSession) {
   }, [items])
 
   function canAskItem(item: Item) {
-    return (
-      page === 'project' &&
-      !item.archived &&
-      item.kind !== 'Redacted' &&
-      (rows.table?.detailItems ?? rows.visibleItems).some((i) => i.id === item.id)
-    )
+    return page === 'project' && !item.archived && item.kind !== 'Redacted'
   }
   function openAI(quote?: string) {
     const top = navigation.panels.at(-1)

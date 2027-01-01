@@ -43,7 +43,7 @@ In the desktop app, click a GitHub URL or the GitHub icon on an item to open the
 
 ## Ask AI
 
-Ask about your current view and review proposed edits before applying them. [@Boe-1115](https://github.com/Boe-1115) contributed the original assistant in [PR #3](https://github.com/FradSer/project-desk/pull/3). Project Desk v0.2.0 includes [all five original commits](https://github.com/FradSer/project-desk/pull/3/commits).
+Ask a question in plain language. The agent chooses GitHub Projects tools, follows relationships and loads [ghpm workflows](#try-ghpm-in-orbit) as needed. You review every proposed edit. [@Boe-1115](https://github.com/Boe-1115) contributed the original assistant in [PR #3](https://github.com/FradSer/project-desk/pull/3). Project Desk v0.2.0 includes [all five original commits](https://github.com/FradSer/project-desk/pull/3/commits).
 
 Choose the **Ask AI** speech bubble at the bottom right or press **⌘ J**. Hover over an icon to see its action. Connect a provider in [**AI settings**](docs/ai-settings.png). The floating chat keeps your project usable. **Expand chat** gives the conversation the full window.
 
@@ -55,11 +55,21 @@ Choose the **Ask AI** speech bubble at the bottom right or press **⌘ J**. Hove
 
 Choose **Other model ID…** if your OpenAI or Anthropic model is missing from the list. To switch models, open **Chat options → AI settings**. Changing providers clears the key. Earlier Chat Completions settings open under **Custom**. Turn off project tools for a model without function calling. The browser sample also requires CORS.
 
-1. Filter a view or select rows by number. Click the view name in the composer to preview the data sent to your provider when you ask. Large views are limited to 24,000 characters and show how many items fit.
-2. Pick a suggestion, type `/` for skills, or enter a question. **⌘ J** quotes selected project or discussion text in the draft. The paperclip adds a text file as an editable quote. Review the combined prompt (up to 4,000 characters) and press **Enter** to send or **Shift Enter** for a new line.
-3. In Orbit, try “Move #102 to In Progress and set its priority to Urgent.” Open **Review 2 changes** to check the target and each old and new value. **Apply locally** edits Orbit. **Apply to GitHub** rechecks the connected project and runs the approved GraphQL mutations. A batch can contain up to 20 changes to visible single-select, date, number or iteration fields and new project drafts. Multi-step writes can partially succeed.
+### Investigate a project
+
+1. Open **Unassigned** in Orbit, leave the rows unselected and ask “Which urgent issue is in progress? Who owns it, and what should I test first?” Expand the steps above the answer to see what the agent checked. It can find **#106** and follow its link to **#117** even though both are outside this view.
+2. Switch to **Board** and ask “Lower the priority of that issue by one level. Leave the pull request alone.” The agent must look up the target again. Review the proposed change from **Urgent** to **High** and cancel to keep the sample intact.
+3. Try “Move #102 to In Progress and set its priority to Urgent.” Open **Review 2 changes** to check the target and each old and new value. **Apply locally** edits Orbit. **Apply to GitHub** rechecks the connected project before running the approved GraphQL mutations. One batch can include up to 20 single-select, date, number or iteration changes and new project drafts. Multi-step writes can partially succeed.
 
 ![Ask AI showing proposed status and priority changes for Orbit issue 102 before approval](docs/ask-ai.png)
+
+### Choose what the model can read
+
+- **Project** is the default with project tools enabled. The first request includes the conversation, project and view names, instructions and tool definitions. The model can inspect fields, options, iterations, views and update dates, search active items across repositories, follow in-project links and count all matches. Archived and inaccessible items are excluded. Searches use the loaded project. On GitHub the agent can refresh it once before looking up items.
+- **Text access** lasts for one question. Open the project name in the composer to allow searching descriptions and reading saved descriptions, comments, README and status updates. GitHub comments are fetched on demand. The model can quote this material in its answer.
+- **Focused questions** use the rows you select or the item you open. Turn off **Search across all project views** to use just the current view. These scopes also work without tool calling. The composer previews the shared data and shows how many items fit in 24,000 characters.
+
+Pick a suggestion, type `/` for skills, or enter a question. **⌘ J** quotes selected project or discussion text in the draft. The paperclip adds a text file as an editable quote. Review the combined prompt (up to 4,000 characters) and press **Enter** to send or **Shift Enter** for a new line. A project question can use up to eight model requests, 16 read calls and 32,000 characters of tool results. **Stop** cancels the run.
 
 In Orbit, open **#102**, start a comment, then choose **Ask AI**. Ask “How should I test #102?” Hover over **#102** in the answer or focus it and press **Space**. The preview shows the saved notes or a local description excerpt. **Quote in chat** adds the reference and title to your draft without sending it. On a board, use the eye icon on a card to preview it.
 
@@ -69,9 +79,9 @@ Each panel can expand to fill the window. Switching chats in a panel leaves the 
 
 **AI summary** appears above each nonempty issue, pull request or draft description. **Local extract** stays on this device. Choose **Summarize** to send the saved title and up to 24,000 characters of the description to your model. The summary stays in memory, separate from chats, comments and project tools. You can enable automatic summaries in **AI settings**. Changing the provider, address or model turns them off.
 
-Press **⌘ J** in an issue or pull request to ask about that item alone. Click its number in the composer to preview the data. **Include description** shares the saved description. If the description changes, select it again to share the new text. Opening a related issue leaves the shared data and table selection unchanged. Choose **Chat options → Project chat** to ask about the view or selected rows.
+Press **⌘ J** in an issue or pull request to ask about that item alone. Click its number in the composer to preview the data. **Include description** shares the saved description. If the description changes, select it again to share the new text. Opening a related issue leaves the shared data and table selection unchanged. Choose **Chat options → Project chat** to return to the project or selected rows.
 
-Switch views or change a filter and keep asking in the same chat. Your draft stays in place. Each follow-up includes the conversation and the current data preview. Previous suggestions can only be reviewed against their original data. Replies continue while the panel is closed.
+Switch views or change a filter and keep asking in the same chat. Your draft stays in place. Follow-ups keep the questions and answers. Raw tool results and item handles stay with the question that requested them. Project proposals keep their original targets across views. Replies continue while the panel is closed.
 
 Choose **+** next to **Chat history** to start a new chat. The bottom tabs keep their order, show activity and flag unread replies. Click the active tab to minimize the chat. **×** closes its tab. **Chat history** lets you search and reopen conversations or unsent drafts.
 
@@ -83,7 +93,7 @@ Choose **Chat options → Delete chat** or the trash icon in history to delete a
 
 Chats stay separate by project, viewer and item. If the provider, endpoint, model or permissions change, restore the original settings or choose **Use draft in new chat** to move only your unsent question.
 
-[Pi Durable](https://pi.dev/durable) keeps chats in memory by default. Local history is opt-in and scoped to the project and viewer. Only one browser window can use saved history at a time. Turning history off deletes saved chats on this device. Comments and unsaved edits stay out of the project snapshot. Your API key stays in memory until you disconnect or quit. The app keeps its GitHub credential separate from model requests.
+[Pi Durable](https://pi.dev/durable) keeps chats in memory by default. Enabling local history saves conversations and tool results on this device, scoped to the project and viewer. Only one browser window can use saved history at a time. Turning history off deletes saved chats. Unsaved edits stay out of project tools. Your API key stays in memory until you disconnect or quit. The app keeps its GitHub credential separate from model requests.
 
 The bundled [project management skill](skills/github-projects/SKILL.md) draws on [GitHub Projects guidance](https://github.com/github/awesome-copilot/blob/main/skills/github-issues/references/projects.md) and the PM Skills workflows for [prioritization](https://github.com/phuryn/pm-skills/blob/main/pm-product-discovery/skills/prioritize-features/SKILL.md) and [sprint planning](https://github.com/phuryn/pm-skills/blob/main/pm-execution/skills/sprint-plan/SKILL.md).
 
@@ -96,13 +106,13 @@ Open **Skills** or type `/` in chat. Use **Skills → Save prompt as skill** to 
 | Command | What happens |
 | --- | --- |
 | `/ghpm-init` | Inspect project fields, access and saved views on this device. |
-| `/ghpm-status` | Count visible work by status and assignee. Select rows first to narrow the report. |
+| `/ghpm-status` | Count work by status and assignee in the current scope. Select rows first to narrow the report. |
 | `/ghpm-view priority:High` | Preview a local filter and choose **Apply filter**. Use `/ghpm-view Board` to open a saved view. |
-| `/ghpm-suggest A task for Alex` | Ask the model to recommend work from the shared rows. Open the referenced item to check its reasoning. |
+| `/ghpm-suggest A task for Alex` | Ask the model to find suitable work. Open the referenced item to check its reasoning. |
 | `/ghpm-work #102` | Draft a plan and review it in the issue's comment editor. |
 | `/ghpm-issue Support offline resume` | Review the proposed title and description, then choose a repository or save a project draft. |
 
-Project Desk bundles [ghpm](https://github.com/jackchuka/ghpm/tree/d2f4686f6673400906c86d79afa12515d9748e14/skills), its [shared references](resources/ghpm/skills/ghpm-shared) and [MIT license](resources/ghpm/LICENSE). Local reports include all visible items in scope. Model requests use the previewed rows, conversation and planning instructions. These six commands never run shell commands or write to GitHub on their own.
+Project Desk bundles [ghpm](https://github.com/jackchuka/ghpm/tree/d2f4686f6673400906c86d79afa12515d9748e14/skills), its [shared references](resources/ghpm/skills/ghpm-shared) and [MIT license](resources/ghpm/LICENSE). The agent can load guidance from these six workflows during an ordinary conversation. Explicit planning commands can use the same read tools. None of these commands can execute shell commands or apply edits.
 
 ## Work with items
 

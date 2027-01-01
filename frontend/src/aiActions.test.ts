@@ -24,6 +24,129 @@ function example() {
   return {p, a, b, view, scope, changes}
 }
 
+function projectExample() {
+  const p = sample()
+  const items = p.items.filter((i) => !i.archived && i.kind !== 'Redacted')
+  const scope = {itemIds: items.map((i) => i.id), fields: p.fields, retrieved: new Set<number>()}
+  const view = p.views[2] // The first item is assigned and the view hides its status.
+  const changes = {updates: [{row: 1, field: 'Status', value: 'Done'}], drafts: []}
+  return {p, items, view, scope, changes}
+}
+
+test('project proposals require this turn’s results and bind off-screen items to their reviewed IDs', async () => {
+  const {p, items, view, scope, changes} = projectExample()
+  const plan = () => planChanges(p, view, scope, changes)
+  expect(() => plan()).toThrow('retrieved')
+  scope.retrieved.add(2)
+  expect(() => plan()).toThrow('retrieved')
+  scope.retrieved.add(1)
+  const send = spyOn(bridge, 'graphql').mockResolvedValue({updateProjectV2ItemFieldValue: {}})
+  const {edit, summary} = plan()
+  expect(send).not.toHaveBeenCalled()
+  expect(summary[0].preview).toBe('OrbitLab/orbit-desktop#102 · Status · Todo → Done')
+  expect(summary[0].detail).toContain(items[0].title)
+  expect(summary[0].detail).not.toContain('Snapshot row')
+  scope.itemIds.reverse()
+  const fresh = structuredClone(p)
+  fresh.items.reverse()
+  fresh.views.splice(2, 1)
+  await edit(fresh, true)
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(send.mock.calls[0][1]?.input).toMatchObject({itemId: items[0].id, fieldId: 'status'})
+})
+
+test('project approval checks the entire batch before writing, even for retrieved items', async () => {
+  const {p, view, scope, changes} = projectExample()
+  changes.updates.push({...changes.updates[0], row: 2})
+  scope.retrieved.add(1)
+  expect(() => planChanges(p, view, scope, changes)).toThrow('retrieved')
+  scope.retrieved.add(2)
+  const {edit} = planChanges(p, view, scope, changes)
+  const send = spyOn(bridge, 'graphql').mockRejectedValue(Error('Unexpected write'))
+  for (const change of [
+    (q: typeof p) => (q.canUpdate = false),
+    (q: typeof p) => (q.viewer.id = 'other'),
+    (q: typeof p) => (q.id = 'other'),
+    (q: typeof p) => (q.items[1].contentId = 'replaced'),
+    (q: typeof p) => (q.items[1].updatedAt = '2029-05-26T03:00:00Z'),
+    (q: typeof p) => (q.items[1].values.status = 'todo'),
+    (q: typeof p) => (q.items[1].archived = true),
+    (q: typeof p) => (q.items[1].kind = 'Redacted'),
+    (q: typeof p) => q.items.splice(1, 1),
+    (q: typeof p) => q.fields.push({...q.fields[2], id: 'duplicate'}),
+    (q: typeof p) => q.fields.push({...q.fields[2], name: 'Other'}),
+    (q: typeof p) => (q.fields[2].isIssueField = true),
+    (q: typeof p) => (q.fields[2].id = 'replacement'),
+  ]) {
+    const fresh = structuredClone(p)
+    change(fresh)
+    await expect(Promise.resolve(edit(fresh, true))).rejects.toThrow()
+  }
+  expect(send).not.toHaveBeenCalled()
+})
+
+test('project proposals name draft targets and can create the first draft without any item reads', async () => {
+  const {p, items, view, scope, changes} = projectExample()
+  const row = items.findIndex((i) => i.kind === 'DraftIssue') + 1
+  scope.retrieved.add(row)
+  changes.updates[0].row = row
+  const plan = planChanges(p, view, scope, changes)
+  expect(plan.summary[0].preview).toContain(items[row - 1].title)
+  p.items = []
+  p.views = []
+  const drafts = [{title: 'First task', body: 'Review.'}]
+  const first = planChanges(p, view, {...scope, itemIds: [], retrieved: new Set()}, {updates: [], drafts})
+  expect(p.items).toHaveLength(0)
+  await first.edit(p, false)
+  expect(p.items).toHaveLength(1)
+  expect(p.items[0].title).toBe('First task')
+  await expect(Promise.resolve(first.edit(p, false))).rejects.toThrow('already exists')
+})
+
+test('project updates honor roadmap ranges from other views and recheck the opposite date', async () => {
+  const {p, items, view, scope} = projectExample()
+  const item = items[0]
+  item.values.start = '2028-03-10'
+  item.values.target = '2028-03-14'
+  scope.retrieved.add(1)
+  const updates = [
+    {row: 1, field: 'Start date', value: '2028-03-18'},
+    {row: 1, field: 'Target date', value: '2028-03-24'},
+  ]
+  expect(() => planChanges(p, view, scope, {updates: updates.slice(0, 1), drafts: []})).toThrow('end date')
+  const move = planChanges(p, view, scope, {updates, drafts: []})
+  expect(move.summary[0].preview).toContain('Target date')
+  const extend = planChanges(p, view, scope, {updates: updates.slice(1), drafts: []})
+  const stale = structuredClone(p)
+  stale.items[0].values.start = '2028-03-25'
+  await expect(Promise.resolve(extend.edit(stale, false))).rejects.toThrow('changed')
+  await move.edit(p, false)
+  expect(item.values).toMatchObject({start: '2028-03-18', target: '2028-03-24'})
+})
+
+test('an approved move keeps both roadmaps valid when a shared endpoint changes', async () => {
+  const {p, items, view, scope} = projectExample()
+  scope.retrieved.add(1)
+  Object.assign(items[0].values, {start: '2028-03-10', review: '2028-03-12', target: '2028-03-14'})
+  p.fields.push({id: 'review', type: 'DATE', name: 'Review date'})
+  p.views.push({...p.views[3], id: 'second', start: 'Review date'})
+  p.views[3].end = 'Review date'
+  const updates = ['Start date', 'Review date', 'Target date'].map((field, i) => ({
+    row: 1,
+    field,
+    value: '2028-04-0' + (i + 1),
+  }))
+  const {edit} = planChanges(p, view, scope, {updates, drafts: []})
+  p.views.reverse()
+  const send = spyOn(bridge, 'graphql').mockResolvedValue({updateProjectV2ItemFieldValue: {}})
+  await edit(p, true)
+  expect(send.mock.calls.map(([, vars]) => vars?.input)).toMatchObject([
+    {fieldId: 'target'},
+    {fieldId: 'review'},
+    {fieldId: 'start'},
+  ])
+})
+
 test('AI plans bind to the displayed rows and show every change before applying it locally', async () => {
   const {p, a, b, view, scope, changes} = example()
   const plan = planChanges(p, view, scope, changes)

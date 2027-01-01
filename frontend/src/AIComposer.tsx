@@ -97,39 +97,39 @@ const risk: Choice = {
   icon: FlameIcon,
   hint: 'Spot blockers and missing owners',
   prompt:
-    'Which items in this view look at risk? Cite signs of blockers, missing owners or conflicting dates and suggest next steps.',
+    'Which items are at risk? Investigate blockers, missing owners and conflicting dates. Cite the evidence and suggest next steps.',
 }
 const starters: Choice[] = [
   {
     name: 'What’s the latest?',
     icon: CalendarIcon,
     hint: 'Review progress and next steps',
-    prompt:
-      'Summarize the current state of this view. Highlight progress, open questions and next steps with item references.',
+    prompt: 'Check recent progress, open questions and next steps. Cite specific issues and pull requests.',
   },
   {
     name: 'What needs my attention?',
     icon: ListOrderedIcon,
     hint: 'Find high-priority work',
-    prompt:
-      'Which items in this view should I focus on first? Rank them by priority and urgency, and cite the items.',
+    prompt: 'What needs my attention first? Check ownership, priority and urgency, and cite the items.',
   },
   risk,
 ]
 
 type Chat = ReturnType<typeof useThreads>
 function ChatContext({chat, model}: {chat: Chat; model: string}) {
-  const {view, setModal} = useDesk()
-  const {selected, context, subject, thread, update} = chat
+  const {p, view, setModal} = useDesk()
+  const {selected, context, subject, thread, update, projectWide} = chat
   const size = selected.length || chat.items.length
-  const label = subject
-    ? subject.number
-      ? '#' + subject.number
-      : 'Draft'
-    : view.name +
-      ' · ' +
-      (context.count < size ? context.count + ' of ' + size : context.count) +
-      (selected.length ? ' selected' : size === 1 ? ' item' : ' items')
+  const label = projectWide
+    ? 'Project · ' + p.title
+    : subject
+      ? subject.number
+        ? '#' + subject.number
+        : 'Draft'
+      : view.name +
+        ' · ' +
+        (context.count < size ? context.count + ' of ' + size : context.count) +
+        (selected.length ? ' selected' : size === 1 ? ' item' : ' items')
   const Layout = LayoutIcon[view.layout]
   const config = aiSession()
   if (!config) return null
@@ -149,15 +149,44 @@ function ChatContext({chat, model}: {chat: Chat; model: string}) {
       }}
     >
       <summary className="caption" title="Preview project data">
-        {subject ? <ItemIcon item={subject} /> : <Layout />}
+        {projectWide ? <ProjectIcon /> : subject ? <ItemIcon item={subject} /> : <Layout />}
         <span className="truncate">
           {label}
           {chat.includeDescription && ' + description'}
+          {projectWide && thread.readText && ' + text'}
         </span>
         <ChevronDownIcon size={12} />
       </summary>
       <div className="aiContextPreview">
-        <strong>{subject?.title ?? view.name}</strong>
+        <strong>{projectWide ? p.title + ' · ' + view.name : (subject?.title ?? view.name)}</strong>
+        {chat.canSearch && (
+          <label className="pp-row aiDescription">
+            <input
+              type="checkbox"
+              checked={projectWide}
+              disabled={!!thread.pending}
+              onChange={(e) => update({viewOnly: !e.target.checked, readText: false})}
+            />
+            Search across all project views
+          </label>
+        )}
+        {projectWide && (
+          <>
+            <div className="caption">
+              {new URL(config.baseURL).host} gets the project and view names first, then matching titles,
+              fields, links and counts from {context.total} active {context.total === 1 ? 'item' : 'items'}.
+            </div>
+            <label className="pp-row aiDescription">
+              <input
+                type="checkbox"
+                checked={!!thread.readText}
+                disabled={!!thread.pending}
+                onChange={(e) => update({readText: e.target.checked})}
+              />
+              Share descriptions, comments, README and status updates for this question
+            </label>
+          </>
+        )}
         {subject?.body && (
           <label className="pp-row aiDescription">
             <input
@@ -169,12 +198,16 @@ function ChatContext({chat, model}: {chat: Chat; model: string}) {
             Include description
           </label>
         )}
-        <div className="caption">
-          Shared with {new URL(config.baseURL).host} when you ask.
-          {context.total < size && ' ' + (size - context.total) + ' hidden.'}
-          {context.count < context.total && ' Partial snapshot.'}
-        </div>
-        <textarea className="input" rows={4} readOnly aria-label="Project data" value={context.text} />
+        {!projectWide && (
+          <div className="caption">
+            Shared with {new URL(config.baseURL).host} when you ask.
+            {context.total < size && ' ' + (size - context.total) + ' hidden.'}
+            {context.count < context.total && ' Partial snapshot.'}
+          </div>
+        )}
+        {!projectWide && (
+          <textarea className="input" rows={4} readOnly aria-label="Project data" value={context.text} />
+        )}
         <button
           type="button"
           className="textLink caption truncate"
@@ -370,7 +403,7 @@ export function AIComposer({chat, model}: {chat: Chat; model?: string}) {
                 .
               </>
             ) : thread.itemId ? (
-              'This item is hidden. Restore it in the view or go back to project chat.'
+              'This item is unavailable. Go back to project chat.'
             ) : (
               'No items to share. Adjust the filter or selection.'
             )}
@@ -403,7 +436,9 @@ export function AIComposer({chat, model}: {chat: Chat; model?: string}) {
                 ? 'Type / for local skills…'
                 : lines?.length || pending
                   ? 'Ask a follow-up…'
-                  : 'Ask AI anything…'
+                  : chat.projectWide
+                    ? 'Ask about this project…'
+                    : 'Ask AI anything…'
             }
             maxLength={questionLimit}
             onChange={(e) => choose(e.target.value)}

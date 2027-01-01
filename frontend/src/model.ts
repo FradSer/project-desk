@@ -69,6 +69,7 @@ export type Item = {
   parent?: Link
   progress?: {total: number; completed: number}
   linked: Link[]
+  comments?: Comment[] // Orbit only. GitHub discussions are read on demand.
   values: Record<string, string | number> // Custom field ID -> raw scalar or option ID
 }
 export type Target = {owner: string; number: number; user?: boolean}

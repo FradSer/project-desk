@@ -178,6 +178,23 @@
 .aiReferences .choice .caption {
   flex-shrink: 2;
 }
+.aiActivity summary {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  line-height: 20px;
+}
+.aiActivity summary svg {
+  margin-right: 5px;
+  vertical-align: -2px;
+}
+.aiActivity ol {
+  margin: 6px 0 0 6px;
+  padding-left: 26px;
+  border-left: 1px solid var(--borderColor-muted);
+  overflow-wrap: anywhere;
+  line-height: 20px;
+}
 .aiAnswerActions {
   flex-wrap: wrap;
   gap: 2px;

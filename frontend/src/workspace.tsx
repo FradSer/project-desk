@@ -114,20 +114,22 @@ export function useSession() {
     if (startup) void connect(startup)
   }, [])
 
-  async function refresh(silent = false) {
+  async function refresh(silent = false, signal?: AbortSignal) {
     const old = current.current
-    if (!old || old.id === 'demo' || active.current) return
+    if (!old || old.id === 'demo' || active.current || signal?.aborted) return
     const job = begin('loading')
     try {
-      const next = normalize(await loadProject(targetOf(old)))
-      if (active.current !== job) return
+      const next = normalize(await loadProject(targetOf(old), signal))
+      if (active.current !== job || signal?.aborted) return
+      if (signal && keyFor(old) !== keyFor(next)) throw Error('The active project or account changed.')
       publish(next)
       if (!silent) {
         setError('')
         setNotice('Project refreshed')
       }
+      return next
     } catch (e) {
-      if (active.current === job) setError('Refresh failed. ' + message(e))
+      if (active.current === job && !signal?.aborted) setError('Refresh failed. ' + message(e))
     } finally {
       finish(job)
     }
