@@ -189,9 +189,15 @@ test('AI citations skip code, URLs, fragments and invalid number boundaries', ()
 })
 
 test('AI citations never leave the supplied items or open drafts, archived or restricted content', () => {
-  const [a, b, c] = sample().items
+  const p = sample()
+  const [a, b, c] = p.items
   a.kind = 'Redacted'
   b.archived = true
   c.kind = 'DraftIssue'
   expect(mentionedItems('#102 #103 #104 #105', [a, b, c])).toEqual([])
+  const refs = itemReferences([a, b, c], a.repo!.nameWithOwner)
+  const answer = '#102 #103 OrbitLab/orbit-web#104'
+  expect(refs.sources(answer)).toEqual([])
+  expect(renderAnswer(answer, p)).not.toContain('data-peek')
+  expect(refs.sources('[Restricted](https://github.com/OrbitLab/orbit-desktop/issues/102)')).toEqual([])
 })

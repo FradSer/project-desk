@@ -135,7 +135,7 @@ function Messages({chat, children}: {chat: Chat; children: ReactNode}) {
 
 function Transcript({chat}: {chat: Chat}) {
   const {p, view, copy, setModal, openItem, add} = useDesk()
-  const {thread, context, stale, selectedItem, subject, canComment} = chat
+  const {thread, context, stale, selectedItem, canComment} = chat
   const {lines: history = [], pending, pendingSource, partial, review, error} = thread
   const last = history.at(-1)
   const retry = last?.role === 'user' && last.text === pending
@@ -150,11 +150,16 @@ function Transcript({chat}: {chat: Chat}) {
   const request = history.at(-2)
   const command = request?.role === 'user' ? ghpmCommand(request.text) : undefined
   const issue = command?.id === 'ghpm-issue' ? issueDraft(reply) : undefined
-  // Resolve a citation against the items originally shown to the model, even
-  // when another repository in the new view has the same issue number.
+  // Item chats use the same repository lookup as the issue description, independent
+  // of the current filter. Project chats keep each turn's original set of items.
   const linksFor = useMemo(() => {
     const byId = new Map(p.items.map((i) => [i.id, i]))
-    const related = subject && itemReferences(chat.items, subject.repo?.nameWithOwner)
+    const origin = thread.itemId && byId.get(thread.itemId)
+    const related =
+      origin &&
+      !origin.archived &&
+      origin.kind !== 'Redacted' &&
+      itemReferences(p.items, origin.repo?.nameWithOwner)
     const cache = new Map<ChatSource | undefined, ReturnType<typeof itemReferences>>()
     return (source?: ChatSource) => {
       if (related) return related
@@ -164,7 +169,7 @@ function Transcript({chat}: {chat: Chat}) {
       }
       return cache.get(source)!
     }
-  }, [p.items, subject, chat.items])
+  }, [p.items, thread.itemId])
   const links = linksFor(last?.source)
   const sources = useMemo(() => links.sources(reply), [reply, links])
   const work = command?.id === 'ghpm-work'
