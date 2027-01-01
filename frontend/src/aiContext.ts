@@ -16,6 +16,7 @@ export type ChatSource = {
   text: string
   selected?: string
   projectWide?: boolean
+  offscreen?: boolean
 }
 
 export function sameSource(previous: ChatSource | undefined, next: ChatSource) {
@@ -23,6 +24,7 @@ export function sameSource(previous: ChatSource | undefined, next: ChatSource) {
     !!previous &&
     previous.viewId === next.viewId &&
     previous.projectWide === next.projectWide &&
+    previous.offscreen === next.offscreen &&
     previous.selected === next.selected &&
     previous.text === next.text &&
     previous.itemIds.length === next.itemIds.length &&

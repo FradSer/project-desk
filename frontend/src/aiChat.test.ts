@@ -873,6 +873,41 @@ test('a saved chat follows the view, preserves citations and replays only the cu
   }
 })
 
+test('an item chat follows visibility without carrying edit tools into a hidden view', async () => {
+  spyOn(project, 'remember').mockImplementation(() => {})
+  const config = {...settings, keepChat: true}
+  await configureAI(config, 'fixture-key')
+  const db = 'item-' + crypto.randomUUID()
+  const {signal} = new AbortController()
+  const send = spyOn(globalThis, 'fetch').mockRejectedValue(Error('Unexpected request'))
+  for (let i = 0; i < 3; i++)
+    send.mockResolvedValueOnce(stream({index: 0, delta: {content: 'Check #102.'}, finish_reason: 'stop'}))
+  const subject = {...projectChat, itemId: overview.itemIds[0]}
+  const hidden = {...overview, viewId: 'unassigned', viewName: 'Unassigned', offscreen: true}
+  let chat = await openChat(config, snapshot, db, true, subject)
+  try {
+    await chat.ask(question, () => {}, signal, undefined, hidden)
+    await chat.close()
+    chat = await openChat(config, snapshot, db, true, subject)
+    expect(chat.readOnly).toBeFalse()
+    await chat.ask('What can I change?', () => {}, signal, undefined, overview)
+    await chat.ask('And now?', () => {}, signal, undefined, hidden)
+    const requests = send.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+    expect(requests[0].tools).toBeUndefined()
+    expect(requests[1].tools.map((t: {function: {name: string}}) => t.function.name)).toEqual([
+      'propose_project_changes',
+    ])
+    expect(requests[2].tools).toBeUndefined()
+    expect(JSON.stringify(requests[2].messages)).toContain(question)
+    await chat.close()
+    chat = await openChat(config, snapshot, db, false, subject)
+    expect(chat.readOnly).toBeTrue()
+  } finally {
+    await chat.close()
+    indexedDB.deleteDatabase(db)
+  }
+})
+
 test('retry on a new view reuses the unanswered question and saves the new source', async () => {
   spyOn(project, 'remember').mockImplementation(() => {})
   const send = spyOn(globalThis, 'fetch')

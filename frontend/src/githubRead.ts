@@ -24,8 +24,13 @@ type Page<T> = {
 }
 type Selection = (after?: boolean) => string
 
-async function readNode<T>(query: string, variables: {id: string; after?: string | null}, missing: string) {
-  const {node} = await graphql<{node: T | null}>(query, variables)
+async function readNode<T>(
+  query: string,
+  variables: {id: string; after?: string | null},
+  missing: string,
+  signal?: AbortSignal,
+) {
+  const {node} = await graphql<{node: T | null}>(query, variables, signal)
   if (!node) throw new Error(missing)
   return node
 }
@@ -79,6 +84,7 @@ function collect<T>(
       }`,
       {id, after},
       `${type} is no longer accessible. Refresh to try again.`,
+      signal,
     )
     return node.page
   })
@@ -203,6 +209,7 @@ async function toView(view: RawView, signal?: AbortSignal): Promise<View> {
       }`,
       {id, after},
       'This view no longer exists. Refresh the project.',
+      signal,
     )
     return node.configuration.visibleFields
   })
@@ -452,6 +459,7 @@ export async function loadProject({owner, user, number}: Target, signal?: AbortS
       }
     }`,
     {owner, number},
+    signal,
   )
   signal?.throwIfAborted()
   if (!account?.project)

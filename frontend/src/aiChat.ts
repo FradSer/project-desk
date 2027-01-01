@@ -443,7 +443,7 @@ export async function openChat(
             return project.readText
           return true
         }),
-        ...(settings.tools && canManage && !command ? [change] : []),
+        ...(settings.tools && canManage && !turn?.offscreen && !command ? [change] : []),
       ]
       // Keep relative dates current without invalidating yesterday's saved conversation.
       const now = new Date()

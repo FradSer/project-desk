@@ -12,6 +12,7 @@ import {
   searchItems,
 } from './githubRead'
 import type {Item} from './model'
+import {Desktop} from './mygo'
 
 afterEach(() => mock.restore())
 
@@ -41,6 +42,25 @@ const project = {
   statusUpdates: page(),
 }
 const root = {owner: 'org', number: 42}
+
+test('Stop reaches the in-flight MyGo request for project data and discussion pages', async () => {
+  const call = spyOn(Desktop.graphQL, 'with').mockImplementation(({signal}) => () =>
+    new Promise((_, reject) => {
+      signal!.addEventListener('abort', () => reject(signal!.reason), {once: true})
+    }),
+  )
+  for (const read of [
+    (signal: AbortSignal) => loadProject(root, signal),
+    (signal: AbortSignal) => readComments({kind: 'Issue', contentId: 'issue'} as Item, signal),
+  ]) {
+    const controller = new AbortController()
+    const waiting = read(controller.signal)
+    controller.abort()
+    await expect(waiting).rejects.toMatchObject({name: 'AbortError'})
+    expect(call).toHaveBeenLastCalledWith({signal: controller.signal})
+  }
+  expect(call).toHaveBeenCalledTimes(2)
+})
 
 test('stopping a project refresh prevents new GitHub requests after metadata or a partial page', async () => {
   for (const stopAt of ['metadata', 'items']) {

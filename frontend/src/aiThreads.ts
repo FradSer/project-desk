@@ -318,7 +318,9 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
   const lastSource = thread.pendingSource ?? thread.lines?.at(-1)?.source
   const body = itemId && items.find((i) => i.id === itemId)?.body
   const includeDescription = !!body && (thread.description ?? sharedDescription(lastSource)) === body
-  const canManage = !!config?.tools && p.canUpdate && (!itemId || visibleItems.some((i) => i.id === itemId))
+  const projectAccess = !!config?.tools && p.canUpdate
+  const offscreen = !!itemId && !visibleItems.some((i) => i.id === itemId)
+  const canManage = projectAccess && !offscreen
   const canSearch = !!config?.tools && !itemId && selection.length === 0
   const projectWide = canSearch && !thread.viewOnly
   const context = useMemo(() => {
@@ -329,7 +331,7 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
   const scope = JSON.stringify([
     base,
     itemId,
-    canManage,
+    projectAccess,
     config?.tools,
     config?.provider ?? 'custom',
     config?.baseURL,
@@ -342,6 +344,7 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
     viewName: view.name,
     selected: selected.length === 1 ? selected[0] : undefined,
     ...(projectWide && {projectWide: true}),
+    ...(offscreen && {offscreen: true}),
   }
   // Project proposals are bound to retrieved IDs. Focused proposals also
   // require the exact view and selection that were shared.
@@ -370,7 +373,7 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
     if (!session) {
       if (!config) throw Error('Open AI settings first.')
       const ready = Promise.all([import('./aiChat'), closing.get(id)]).then(([{openChat}]) =>
-        openChat(config, context.text, prefix + id, canManage, {base, itemId}),
+        openChat(config, context.text, prefix + id, projectAccess, {base, itemId}),
       )
       // A minimized chat can reopen with other settings while Pi is still loading.
       session = {scope, ready}
