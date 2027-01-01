@@ -107,6 +107,7 @@ a:hover,
   color: var(--fgColor-link);
   width: max-content;
 }
+.pp-row,
 .inline,
 .iconPlain,
 .face,
@@ -398,6 +399,7 @@ kbd {
 /* Project header and navigation */
 .topBar {
   --app-region: drag;
+  container-type: inline-size;
   height: 56px;
   flex: none;
   background: var(--desk-nav);
@@ -421,7 +423,8 @@ kbd {
   background: var(--desk-hover);
 }
 .searchTrigger {
-  width: clamp(150px, 17vw, 242px);
+  flex: none;
+  width: clamp(150px, 17cqi, 242px);
   height: 32px;
   padding: 0 8px;
   border-radius: var(--desk-radius);
@@ -451,23 +454,30 @@ kbd {
   white-space: nowrap;
   min-width: 0;
 }
-.breadcrumb > button {
+.breadcrumb button {
   font-weight: 500;
   line-height: 28px;
-  padding: 0 6px;
-  min-width: 0;
+  padding-inline: 6px;
 }
-.breadcrumb > button:last-child {
-  max-width: 32vw;
+.breadcrumb > button:first-child {
+  max-width: 20cqi;
 }
-.breadcrumb > button:hover {
+.breadcrumb button:hover {
   background: var(--desk-hover);
 }
 .breadcrumb > span {
   color: var(--fgColor-muted);
 }
-.breadcrumb strong {
+.breadcrumb h1 {
+  margin: 0;
+  font-size: 16px;
+  min-width: 0;
+  max-width: 32cqi;
+}
+.breadcrumb h1 button {
+  max-width: 100%;
   font-weight: 600;
+  gap: 6px;
 }
 @keyframes rotate {
   to {
@@ -480,38 +490,23 @@ kbd {
 .projectTitle {
   height: 48px;
   flex: none;
-  padding: 0 16px;
-  background: var(--desk-nav);
+  padding: 4px 16px 0;
+  background: linear-gradient(var(--desk-nav) calc(100% - 1px), var(--desk-border) 1px);
   user-select: none;
 }
-.projectTitle h1 {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+.projectTitle > :first-child {
+  flex: 1;
   min-width: 0;
-  font-size: 20px;
-  line-height: 1.4;
+}
+.projectTitle h2 {
+  font-size: 18px;
   font-weight: 600;
   margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
 }
-.projectTitle h1 > svg {
-  color: var(--fgColor-muted);
-}
-.addUpdate {
-  line-height: 18px;
-  border: 1px solid var(--borderColor-muted);
-  font-weight: 600;
-  padding: 0 7px;
-  font-size: 12px;
-  background: var(--bgColor-neutral-muted);
-  color: var(--fgColor-muted);
-  border-radius: 14px;
-  margin-right: 12px;
-}
-.addUpdate:hover {
-  color: var(--desk-ink);
+.projectSections,
+.projectTitle > .plain,
+.projectTools {
+  flex: none;
 }
 .projectTools {
   gap: 0;
@@ -525,15 +520,15 @@ kbd {
   border-bottom-left-radius: 0;
   margin-left: -1px;
 }
+.viewsBar {
+  display: flex;
+  align-self: flex-end;
+  height: 40px;
+}
 .viewsStrip {
   display: flex;
-  align-items: stretch;
-  gap: 0;
-  padding: 0 16px;
-  min-height: 36px;
-  flex: none;
-  background: linear-gradient(var(--desk-nav) calc(100% - 1px), var(--desk-border) 1px);
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
   user-select: none;
 }
@@ -545,8 +540,9 @@ kbd {
   align-items: center;
   gap: 12px;
   position: relative;
-  height: 36px;
-  padding: 0 16px;
+  --tab-padding: 16px;
+  flex: none;
+  padding: 0 var(--tab-padding);
   border-radius: var(--desk-radius) var(--desk-radius) 0 0;
   border: 1px solid transparent;
   color: var(--fgColor-muted);
@@ -569,7 +565,7 @@ kbd {
   height: 18px;
   position: absolute;
   left: 0;
-  top: 9px;
+  top: 10px;
   background: var(--desk-border);
 }
 .viewTab [role='tab'],
@@ -580,8 +576,11 @@ kbd {
   font-weight: 500;
 }
 .viewTab [role='tab'] {
-  padding: 0 16px;
-  margin: 0 -16px;
+  padding: 0 var(--tab-padding);
+  margin: 0 calc(-1 * var(--tab-padding));
+}
+.viewTab .truncate {
+  max-width: 22ch;
 }
 .tabCaret {
   display: flex;
@@ -597,8 +596,8 @@ kbd {
   color: var(--desk-ink);
 }
 .newView {
+  flex: none;
   padding: 0 14px;
-  height: 34px;
   color: var(--fgColor-muted);
   white-space: nowrap;
 }
@@ -1350,9 +1349,6 @@ kbd {
   align-self: end;
 }
 @media (max-width: 1080px) {
-  .breadcrumb > button:last-child {
-    max-width: 21vw;
-  }
   .boardColumn {
     flex-basis: 322px;
   }
@@ -1360,38 +1356,47 @@ kbd {
     gap: 6px;
   }
   .viewTab {
-    padding-inline: 12px;
-  }
-  .viewTab [role='tab'] {
-    padding: 0 12px;
-    margin: 0 -12px;
-  }
-  .addUpdate {
-    margin-right: 0;
+    --tab-padding: 12px;
   }
 }
-@media (max-width: 920px) {
+@container (max-width: 980px) {
   .searchTrigger {
     width: 32px;
     justify-content: center;
   }
   .searchTrigger > span,
   .searchTrigger kbd,
+  .projectsLink,
+  .projectsLink + span,
   .toolDivider {
     display: none;
   }
+}
+@container (max-width: 700px) {
+  .breadcrumb > :not(h1) {
+    display: none;
+  }
+}
+@media (max-width: 920px) {
   .topBar {
     gap: 6px;
   }
   .viewTab {
-    padding-inline: 10px;
+    --tab-padding: 10px;
     gap: 7px;
   }
   .newView {
     padding-inline: 9px;
   }
-  .projectTitle h1 {
-    font-size: 18px;
+  .projectSections [data-component='text'] {
+    display: none;
+  }
+  .projectSections button {
+    width: 32px;
+    padding: 0;
+  }
+  .projectSections [data-component='leadingVisual'] {
+    margin: 0;
   }
   .slicePane {
     width: 192px;

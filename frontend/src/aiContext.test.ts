@@ -3,6 +3,35 @@ import {buildAIContext} from './aiContext'
 import {sample} from './demo'
 import {viewRows} from './viewRows'
 
+test('An item chat shares one visible item and only includes its saved description by request', () => {
+  const p = sample()
+  const [issue, other] = p.items
+  const target = {itemId: issue.id, includeDescription: true}
+  issue.body = 'Acceptance criteria\n\n- Ship #103'
+  other.body = 'Another description'
+  const project = buildAIContext(p, p.views[0], p.items, [issue.id])
+  const item = buildAIContext(p, p.views[0], p.items, {itemId: issue.id})
+  expect(item.text).toBe(project.text)
+  expect(item.text).not.toContain('Acceptance criteria')
+  const shared = buildAIContext(p, p.views[0], p.items, target)
+  expect(shared.itemIds).toEqual([issue.id])
+  expect(JSON.parse(shared.text.split('\n')[1]).description).toBe(issue.body)
+  expect(shared.text).not.toContain(other.body)
+  expect(buildAIContext(p, p.views[0], [other], target).count).toBe(0)
+  issue.archived = true
+  expect(buildAIContext(p, p.views[0], p.items, target).count).toBe(0)
+})
+
+test('Oversized descriptions are flagged and leave the item preview intact', () => {
+  const p = sample()
+  const [issue] = p.items
+  issue.body = '"'.repeat(12_000)
+  const target = {itemId: issue.id, includeDescription: true}
+  const context = buildAIContext(p, p.views[0], p.items, target)
+  expect(context.descriptionTooLong).toBe(true)
+  expect(context.text).toBe(buildAIContext(p, p.views[0], p.items, [issue.id]).text)
+})
+
 test('AI uses filtered rows in view order and never widens a stale or inaccessible selection', () => {
   const p = sample()
   const [a, b, c, restricted] = p.items

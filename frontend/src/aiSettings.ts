@@ -11,6 +11,7 @@ export type AISettings = {
   model: string
   keepChat: boolean
   tools: boolean
+  autoSummaries?: boolean
 }
 export type ResetAI = (forget: boolean, apply: () => Promise<void>) => Promise<void>
 const settingsKey = 'desk:ai'
@@ -91,6 +92,7 @@ export async function configureAI(input: AISettings, key: string, reset?: ResetA
     model,
     keepChat: input.keepChat,
     tools: input.tools,
+    ...(input.autoSummaries && {autoSummaries: true}),
     ...(input.provider && {provider}),
   }
   await changeAI(settings, key, reset, seenHistory)
@@ -145,12 +147,13 @@ async function changeAI(
     // Existing in-memory sessions already enforce their own scope and resume when settings match.
     const preserveMemory = session?.keepChat === false && settings?.keepChat === false && !forget
     // Detect unavailable settings storage before deleting any saved data.
-    if (changed) remember(settingsKey, settings)
+    const persist = changed || session?.autoSummaries !== settings?.autoSummaries
+    if (persist) remember(settingsKey, settings)
     try {
       if (changed && reset && !preserveMemory) await reset(forget, apply)
       else await apply()
     } catch (error) {
-      if (changed && !applied) remember(settingsKey, previous)
+      if (persist && !applied) remember(settingsKey, previous)
       throw error
     }
   } finally {

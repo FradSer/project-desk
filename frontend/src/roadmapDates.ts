@@ -1,6 +1,6 @@
 import {displayValues} from './filters'
 import type {Field, Item, Project, View} from './model'
-import {editable} from './project'
+import {distinct, editable} from './project'
 
 export type Dates = [Field, Field]
 export type Span = [number | undefined, number | undefined]
@@ -28,11 +28,15 @@ export function range(item: Item, [start, end]: Dates): Span {
   function endpoint(f: Field, last: boolean) {
     if (f.type === 'ITERATION') {
       const option = f.options?.find((o) => o.id === item.values[f.id])
-      if (!option?.startDate || !Number.isFinite(Date.parse(option.startDate))) return
-      return Date.parse(option.startDate) / day + (last ? Math.max(0, (option.duration ?? 1) - 1) : 0)
+      if (!option?.startDate) return
+      const first = Date.parse(option.startDate) / day
+      if (!Number.isFinite(first)) return
+      return first + (last ? Math.max(0, (option.duration ?? 1) - 1) : 0)
     }
     const raw = f.type === 'DATE' ? item.values[f.id] : displayValues(item, f.name, [f])[0]
-    if (typeof raw === 'string' && Number.isFinite(Date.parse(raw))) return Math.floor(Date.parse(raw) / day)
+    if (typeof raw !== 'string') return
+    const date = Date.parse(raw)
+    if (Number.isFinite(date)) return Math.floor(date / day)
   }
   return [endpoint(start, false), endpoint(end, true)]
 }
@@ -40,15 +44,9 @@ export function range(item: Item, [start, end]: Dates): Span {
 // Each endpoint is a separate mutation. Extend the end first when moving
 // beyond it so even a partially saved range stays in chronological order.
 export function dateChanges(item: Item, fields: Dates, draft: Record<string, string>) {
-  const changes = fields.flatMap((field, i) => {
+  const changes = distinct(fields).flatMap((field) => {
     const value = draft[field.id]
-    if (
-      (i && field.id === fields[0].id) ||
-      value == null ||
-      !editable(field, item) ||
-      (item.values[field.id] ?? '') === value
-    )
-      return []
+    if (value == null || !editable(field, item) || (item.values[field.id] ?? '') === value) return []
     return [{field, value: value || null}]
   })
   if (changes.length === 2) {

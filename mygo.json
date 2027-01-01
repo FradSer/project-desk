@@ -3,7 +3,7 @@
   "identifier": "app.fradser.projectdesk",
   "slug": "project-desk",
   "macos": {"icon": "artwork/AppIcon.icon", "minimumSystemVersion": "13.3"},
-  "version": "0.2.0",
+  "version": "0.3.0",
   "devUrl": "http://127.0.0.1:5189",
   "devCommand": "bun run dev:web",
   "buildCommand": "bun run build:web",

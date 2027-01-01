@@ -11,17 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 )
-
-type Desktop struct {
-	mu         sync.RWMutex
-	session    string
-	aiEndpoint string
-	aiKey      string
-	transport  http.RoundTripper
-}
 
 // UseToken changes only the in-memory credential. An empty string restores
 // the environment or GitHub CLI credential. No token is returned to the page.
@@ -105,7 +96,7 @@ func (d *Desktop) GraphQL(ctx context.Context, payload string) (Result, error) {
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("User-Agent", "Project-Desk (MyGo)")
-	client := http.Client{Transport: d.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Transport: d.transport, CheckRedirect: noRedirect}
 	response, err := client.Do(req)
 	if err != nil {
 		return Result{}, fmt.Errorf("GitHub request failed: %w", err)

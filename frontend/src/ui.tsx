@@ -1,4 +1,13 @@
-import {useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode} from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+  type ComponentPropsWithoutRef,
+} from 'react'
 import {createPortal} from 'react-dom'
 import {
   ActionList,
@@ -9,6 +18,7 @@ import {
   IconButton,
   IssueLabelToken,
   Label,
+  NavList,
   Spinner,
 } from '@primer/react'
 import {
@@ -30,37 +40,54 @@ import {
   XIcon,
 } from '@primer/octicons-react'
 import type {Actor, Item, Option} from './model'
-import {message} from './project'
+import {githubURL, message} from './project'
+import {useDesk} from './desk'
 
-export const LayoutIcon = {BOARD_LAYOUT: ProjectIcon, TABLE_LAYOUT: TableIcon, ROADMAP_LAYOUT: ProjectRoadmapIcon}
-export function ItemIcon({
-  item,
-  size = 16,
-}: {
-  item: Pick<Item, 'kind' | 'state' | 'isDraft' | 'stateReason'>
-  size?: number
-}) {
-  const pr = item.kind === 'PullRequest'
-  const [Icon, color] =
-    item.kind === 'DraftIssue'
-      ? ([IssueDraftIcon, 'muted'] as const)
-      : item.kind === 'Redacted'
-        ? ([LockIcon, 'muted'] as const)
-        : pr && item.state === 'MERGED'
-          ? ([GitMergeIcon, 'done'] as const)
-          : pr && item.state === 'CLOSED'
-            ? ([GitPullRequestClosedIcon, 'danger'] as const)
-            : pr && item.isDraft
-              ? ([GitPullRequestDraftIcon, 'muted'] as const)
-              : pr
-                ? ([GitPullRequestIcon, 'success'] as const)
-                : item.state === 'CLOSED'
-                  ? item.stateReason === 'NOT_PLANNED'
-                    ? ([CircleSlashIcon, 'muted'] as const)
-                    : ([IssueClosedIcon, 'done'] as const)
-                  : ([IssueOpenedIcon, 'success'] as const)
+export function WebLink({href, ...props}: ComponentPropsWithoutRef<'a'> & {href: string}) {
+  const desk = useDesk()
+  const url = githubURL(href)
+  if (!url) return <a {...props} href={href} target="_blank" rel="noreferrer" />
   return (
-    <Icon size={size} fill={`var(--fgColor-${color})`} aria-label={`${item.state.toLowerCase()} ${item.kind}`} />
+    <a
+      {...props}
+      href={url}
+      aria-haspopup="dialog"
+      onClick={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        desk.openGitHub(url)
+      }}
+    />
+  )
+}
+
+export const LayoutIcon = {
+  BOARD_LAYOUT: ProjectIcon,
+  TABLE_LAYOUT: TableIcon,
+  ROADMAP_LAYOUT: ProjectRoadmapIcon,
+}
+type ItemStatus = Pick<Item, 'kind' | 'state' | 'isDraft' | 'stateReason'>
+
+function statusIcon(item: ItemStatus): [typeof IssueOpenedIcon, string] {
+  if (item.kind === 'DraftIssue') return [IssueDraftIcon, 'muted']
+  if (item.kind === 'Redacted') return [LockIcon, 'muted']
+  if (item.kind === 'PullRequest') {
+    if (item.state === 'MERGED') return [GitMergeIcon, 'done']
+    if (item.state === 'CLOSED') return [GitPullRequestClosedIcon, 'danger']
+    return item.isDraft ? [GitPullRequestDraftIcon, 'muted'] : [GitPullRequestIcon, 'success']
+  }
+  if (item.state !== 'CLOSED') return [IssueOpenedIcon, 'success']
+  return item.stateReason === 'NOT_PLANNED' ? [CircleSlashIcon, 'muted'] : [IssueClosedIcon, 'done']
+}
+
+export function ItemIcon({item, size = 16}: {item: ItemStatus; size?: number}) {
+  const [Icon, color] = statusIcon(item)
+  return (
+    <Icon
+      size={size}
+      fill={`var(--fgColor-${color})`}
+      aria-label={`${item.state.toLowerCase()} ${item.kind}`}
+    />
   )
 }
 const palette: Record<string, string> = {
@@ -118,7 +145,12 @@ export function Face({who, size = 20}: {who: Actor; size?: number}) {
       aria-label={who.login}
       title={who.login}
       className="face"
-      style={{background: `var(--bgColor-${tone}-emphasis)`, width: size, height: size, fontSize: size * 0.54}}
+      style={{
+        background: `var(--bgColor-${tone}-emphasis)`,
+        width: size,
+        height: size,
+        fontSize: size * 0.54,
+      }}
     >
       {who.login[0]?.toUpperCase()}
     </span>
@@ -140,12 +172,19 @@ export function Failure({text, close}: {text: string; close?: () => void}) {
       <AlertIcon />
       <span className="grow">{text}</span>
       {close && (
-        <IconButton aria-label="Dismiss error" size="small" variant="invisible" icon={XIcon} onClick={close} />
+        <IconButton
+          aria-label="Dismiss error"
+          size="small"
+          variant="invisible"
+          icon={XIcon}
+          onClick={close}
+        />
       )}
     </div>
   )
 }
 export type Action = {
+  id?: string
   label: string
   run: () => unknown
   icon?: ReactNode
@@ -153,7 +192,32 @@ export type Action = {
   disabled?: boolean
   keyHint?: string
   checked?: boolean
+  current?: boolean
 }
+type NavButtonProps = {
+  label: string
+  icon: ReactNode
+  onClick: () => void
+  current?: boolean
+  trailing?: ReactNode
+  tooltip?: string
+}
+
+export function NavButton({label, icon, onClick, current, trailing, tooltip}: NavButtonProps) {
+  return (
+    <NavList.Item
+      as="button"
+      aria-current={current ? 'page' : undefined}
+      onClick={onClick}
+      tooltipText={tooltip}
+    >
+      <NavList.LeadingVisual>{icon}</NavList.LeadingVisual>
+      <span className="navLabel">{label}</span>
+      {trailing && <NavList.TrailingVisual>{trailing}</NavList.TrailingVisual>}
+    </NavList.Item>
+  )
+}
+
 type MenuProps = {
   label: string
   items: (Action | 'divider' | false | null | undefined)[]
@@ -182,7 +246,8 @@ export function Menu({label, anchor, items, align = 'end', className}: MenuProps
               <ActionList.Divider key={i} />
             ) : (
               <ActionList.Item
-                key={it.label}
+                key={it.id ?? it.label}
+                aria-current={it.current}
                 disabled={it.disabled}
                 onSelect={() => {
                   it.run()
@@ -190,7 +255,9 @@ export function Menu({label, anchor, items, align = 'end', className}: MenuProps
                 variant={it.danger ? 'danger' : 'default'}
               >
                 {(it.icon || it.checked !== undefined) && (
-                  <ActionList.LeadingVisual>{it.checked ? <CheckIcon /> : it.icon}</ActionList.LeadingVisual>
+                  <ActionList.LeadingVisual>
+                    {it.checked || it.current ? <CheckIcon /> : it.icon}
+                  </ActionList.LeadingVisual>
                 )}
                 {it.label}
                 {it.keyHint && <ActionList.TrailingVisual>{it.keyHint}</ActionList.TrailingVisual>}

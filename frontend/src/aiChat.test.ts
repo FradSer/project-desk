@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import {afterEach, expect, mock, setSystemTime, spyOn, test} from 'bun:test'
 import {openChat} from './aiChat'
+import type {ChatSource} from './aiContext'
 import {aiBaseURL, aiSession, configureAI, disconnectAI} from './aiSettings'
 import * as project from './project'
 
@@ -441,5 +442,148 @@ test('durable history is resumable only with matching settings, permissions, dat
   } finally {
     indexedDB.deleteDatabase(database)
     await server.stop(true)
+  }
+})
+
+const projectChat = {base: 'desk:viewer:project'}
+const overview: ChatSource = {
+  viewId: 'overview-id',
+  viewName: 'Overview',
+  itemIds: ['first-id'],
+  text: snapshot,
+}
+const board: ChatSource = {
+  viewId: 'board-id',
+  viewName: 'Board',
+  itemIds: ['second-id'],
+  text: '{"project":"Orbit","view":"Board"}\n{"number":102,"title":"Check the mobile build"}',
+}
+
+test('a saved chat follows the view, preserves citations and replays only the current snapshot', async () => {
+  spyOn(project, 'remember').mockImplementation(() => {})
+  const config = {...settings, keepChat: true}
+  await configureAI(config, 'fixture-key')
+  const db = 'chat-' + crypto.randomUUID()
+  const {signal} = new AbortController()
+  const send = spyOn(globalThis, 'fetch').mockRejectedValue(Error('Unexpected request'))
+  for (let i = 0; i < 3; i++)
+    send.mockResolvedValueOnce(stream({index: 0, delta: {content: 'Check #102.'}, finish_reason: 'stop'}))
+  // Create the same first entry as the v0.2.0 client.
+  const previous = JSON.stringify([projectChat.base, overview.viewId, overview.itemIds])
+  let chat = await openChat(config, snapshot, db, true, previous)
+  try {
+    await chat.ask(question, () => {}, signal)
+    await chat.close()
+    chat = await openChat(config, board.text, db, true, projectChat)
+    expect(chat.readOnly).toBeFalse()
+    expect(chat.history[1].source).toEqual(overview)
+    expect(send).toHaveBeenCalledTimes(1)
+    await chat.ask('And this view?', () => {}, signal, undefined, board)
+    const body = String(send.mock.calls[1][1]?.body)
+    const messages = JSON.parse(body).messages
+    expect(messages.map((m: {role: string}) => m.role)).toEqual(['system', 'user', 'assistant', 'user'])
+    expect(body).toContain(question)
+    expect(body).toContain('Check #102.')
+    expect(body).toContain('And this view?')
+    expect(body.split('Check the mobile build')).toHaveLength(2)
+    expect(body).not.toMatch(/Resume a workspace|desk:viewer|first-id|second-id|board-id/)
+    await chat.close()
+    chat = await openChat(config, snapshot, db, true, projectChat)
+    expect(chat.history.map((m) => m.source)).toEqual([overview, overview, board, board])
+    await chat.ask('What about now?', () => {}, signal, undefined, overview)
+    const restored = String(send.mock.calls[2][1]?.body)
+    expect(restored).toContain('Resume a workspace')
+    expect(restored).toContain('And this view?')
+    expect(restored).not.toContain('Check the mobile build')
+    for (const target of [
+      {base: 'desk:other:project'},
+      {base: 'desk:viewer:other'},
+      {...projectChat, itemId: 'second-id'},
+    ]) {
+      await chat.close()
+      chat = await openChat(config, snapshot, db, true, target)
+      expect(chat.readOnly).toBeTrue()
+      await expect(chat.ask(question, () => {}, signal, undefined, overview)).rejects.toThrow(
+        'Start a new chat',
+      )
+    }
+    expect(send).toHaveBeenCalledTimes(3)
+  } finally {
+    await chat.close()
+    indexedDB.deleteDatabase(db)
+  }
+})
+
+test('retry on a new view reuses the unanswered question and saves the new source', async () => {
+  spyOn(project, 'remember').mockImplementation(() => {})
+  const send = spyOn(globalThis, 'fetch')
+    .mockRejectedValue(Error('Unexpected request'))
+    .mockResolvedValueOnce(stream({index: 0, delta: {content: 'Cut short'}, finish_reason: 'length'}))
+    .mockResolvedValueOnce(stream({index: 0, delta: {content: 'Success'}, finish_reason: 'stop'}))
+  const config = {...settings, keepChat: true, tools: false}
+  await configureAI(config, 'fixture-key')
+  const db = 'retry-' + crypto.randomUUID()
+  const {signal} = new AbortController()
+  const open = () => openChat(config, snapshot, db, false, projectChat)
+  let chat = await open()
+  try {
+    await expect(chat.ask(question, () => {}, signal, undefined, overview)).rejects.toThrow('cut off')
+    await chat.close()
+    chat = await open()
+    await chat.ask(question, () => {}, signal, undefined, board)
+    const body = String(send.mock.calls[1][1]?.body)
+    expect(body.split(question)).toHaveLength(2)
+    expect(body.split('Check the mobile build')).toHaveLength(2)
+    expect(body).not.toMatch(/Cut short|Resume a workspace/)
+    await chat.close()
+    chat = await open()
+    expect(chat.history.map((m) => m.text)).toEqual([question, 'Success'])
+    expect(chat.history.map((m) => m.source)).toEqual([board, board])
+    expect(send).toHaveBeenCalledTimes(2)
+  } finally {
+    await chat.close()
+    indexedDB.deleteDatabase(db)
+  }
+})
+
+test('a mixed answer keeps its citation after approval is offered without replaying the old operation', async () => {
+  spyOn(project, 'remember').mockImplementation(() => {})
+  const config = {...settings, keepChat: true}
+  await configureAI(config, 'fixture-key')
+  const db = 'proposal-' + crypto.randomUUID()
+  const changes = {updates: [{row: 1, field: 'Status', value: 'DraftOnlyValue'}], drafts: []}
+  const tool = {
+    id: 'old-call-id',
+    index: 0,
+    type: 'function',
+    function: {name: 'propose_project_changes', arguments: JSON.stringify(changes)},
+  }
+  const send = spyOn(globalThis, 'fetch')
+    .mockRejectedValue(Error('Unexpected request'))
+    .mockResolvedValueOnce(
+      stream({
+        index: 0,
+        delta: {content: 'I recommend #102.', tool_calls: [tool]},
+        finish_reason: 'tool_calls',
+      }),
+    )
+    .mockResolvedValueOnce(stream({index: 0, delta: {content: 'New view.'}, finish_reason: 'stop'}))
+  const {signal} = new AbortController()
+  let chat = await openChat(config, snapshot, db, true, projectChat)
+  try {
+    expect(await chat.ask('Can you move it?', () => {}, signal, undefined, overview)).toEqual(changes)
+    const proposal = {role: 'proposal', text: 'I recommend #102.', source: overview} as const
+    expect(chat.history.at(-1)).toEqual(proposal)
+    await chat.close()
+    chat = await openChat(config, board.text, db, true, projectChat)
+    expect(chat.history.at(-1)).toEqual(proposal)
+    await chat.ask('What about this view?', () => {}, signal, undefined, board)
+    const body = String(send.mock.calls[1][1]?.body)
+    expect(body).toContain('I recommend #102.')
+    expect(body).toContain('Submitted one batch for review')
+    expect(body).not.toMatch(/DraftOnlyValue|old-call-id|Resume a workspace|tool_calls/)
+  } finally {
+    await chat.close()
+    indexedDB.deleteDatabase(db)
   }
 })

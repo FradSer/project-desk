@@ -8,7 +8,7 @@ import {convertDraft, PartialWriteError} from './githubWrite'
 import type {Item, Project, Repo} from './model'
 import {keyFor, repositoryOptions, message, remember, timestamp, toLink} from './project'
 import {Failure, ItemIcon, Submit} from './ui'
-import {MarkdownEditor} from './ProjectPanels'
+import {MarkdownEditor} from './Markdown'
 import './add-item.css'
 
 type Match = Awaited<ReturnType<typeof searchItems>>[number]

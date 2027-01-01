@@ -1,202 +1,42 @@
-import {Fragment, useId, useRef, useState, type KeyboardEvent} from 'react'
-import {flushSync} from 'react-dom'
+import {useState, type KeyboardEvent, type ReactNode} from 'react'
 import {
-  ActionBar,
   Button,
   CounterLabel,
   Dialog,
   FormControl,
   IconButton,
   NavList,
-  SegmentedControl,
   Select,
   Textarea,
   TextInput,
 } from '@primer/react'
 import {
-  BoldIcon,
   CalendarIcon,
-  CodeIcon,
   DotFillIcon,
   GearIcon,
-  HeadingIcon,
-  ItalicIcon,
   IterationsIcon,
-  LinkExternalIcon,
   LinkIcon,
-  ListOrderedIcon,
-  ListUnorderedIcon,
   LockIcon,
+  MarkGithubIcon,
   MultiSelectIcon,
   NumberIcon,
   PencilIcon,
   PeopleIcon,
   PlusIcon,
-  QuoteIcon,
   RepoIcon,
   SingleSelectIcon,
-  TasklistIcon,
   TrashIcon,
   TypographyIcon,
   WorkflowIcon,
 } from '@primer/octicons-react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import {Markdown, MarkdownEditor} from './Markdown'
 import {useDesk} from './desk'
-import {findRepository} from './githubRead'
+import {findRepository, parseRepositoryName} from './githubRead'
 import * as api from './githubWrite'
-import type {Repo, StatusUpdate, SummaryEdit} from './model'
+import type {Project, Repo, StatusUpdate, SummaryEdit} from './model'
 import {humanDate, localId, message, remember, repositoryOptions, timestamp, writableTypes} from './project'
-import {Empty, Failure, Menu, Pill, Submit} from './ui'
-import {formatMarkdown, type Format} from './markdownFormat'
+import {Empty, Failure, Menu, NavButton, Pill, Submit} from './ui'
 import './project-panels.css'
-
-function httpsLink(href?: string) {
-  if (!href || !/^https:\/\//i.test(href)) return
-  try {
-    const url = new URL(href)
-    if (!url.username && !url.password) return url.href
-  } catch {
-    return
-  }
-}
-
-export function Markdown({children}: {children: string}) {
-  return (
-    <div className="pp-markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        skipHtml
-        components={{
-          img: ({alt}) => <>{alt}</>,
-          a: ({children, href}) => {
-            const url = httpsLink(href)
-            return url ? (
-              <a href={url} target="_blank" rel="noreferrer">
-                {children}
-              </a>
-            ) : (
-              <>{children}</>
-            )
-          },
-        }}
-      >
-        {children}
-      </ReactMarkdown>
-    </div>
-  )
-}
-
-const formats: [Format, string, typeof BoldIcon, string?][] = [
-  ['heading', 'Heading', HeadingIcon],
-  ['bold', 'Bold', BoldIcon, 'Mod+b'],
-  ['italic', 'Italic', ItalicIcon, 'Mod+i'],
-  ['quote', 'Quote', QuoteIcon],
-  ['code', 'Code', CodeIcon, 'Mod+e'],
-  ['link', 'Link', LinkIcon, 'Mod+k'],
-  ['bullet', 'Bulleted list', ListUnorderedIcon, 'Mod+Shift+8'],
-  ['numbered', 'Numbered list', ListOrderedIcon, 'Mod+Shift+7'],
-  ['task', 'Task list', TasklistIcon, 'Mod+Shift+9'],
-]
-
-export function MarkdownEditor({
-  label,
-  value,
-  change,
-  rows = 8,
-  autoFocus,
-  disabled,
-  readOnly,
-}: {
-  label: string
-  value: string
-  change: (text: string) => void
-  rows?: number
-  autoFocus?: boolean
-  disabled?: boolean
-  readOnly?: boolean
-}) {
-  const id = useId()
-  const input = useRef<HTMLTextAreaElement>(null)
-  const [preview, setPreview] = useState(false)
-  function apply(format: Format) {
-    const field = input.current
-    if (!field || preview || disabled || readOnly) return
-    const {selectionStart, selectionEnd, selectionDirection, scrollTop} = field
-    const next = formatMarkdown(field.value, selectionStart, selectionEnd, format)
-    flushSync(() => change(next.value))
-    field.focus({preventScroll: true})
-    field.setSelectionRange(next.start, next.end, selectionDirection)
-    field.scrollTop = scrollTop
-  }
-  function shortcut(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (
-      disabled ||
-      readOnly ||
-      preview ||
-      e.defaultPrevented ||
-      e.nativeEvent.isComposing ||
-      e.altKey ||
-      !(e.ctrlKey || e.metaKey)
-    )
-      return
-    const key = e.code.startsWith('Digit') ? e.code.slice(5) : e.key.toLowerCase()
-    const tool = formats.find(([, , , hint]) => hint === (e.shiftKey ? 'Mod+Shift+' : 'Mod+') + key)
-    if (!tool) return
-    e.preventDefault()
-    if (!e.repeat) apply(tool[0])
-  }
-  return (
-    <div className="pp-editor">
-      <div className="pp-row">
-        <label htmlFor={id}>{label}</label>
-        <SegmentedControl size="small" aria-label={label + ' mode'} onChange={(i) => setPreview(i === 1)}>
-          <SegmentedControl.Button selected={!preview}>Write</SegmentedControl.Button>
-          <SegmentedControl.Button selected={preview}>Preview</SegmentedControl.Button>
-        </SegmentedControl>
-        {!preview && !readOnly && (
-          <ActionBar aria-label={label + ' formatting'} className="pp-format" size="small" flush gap="none">
-            {formats.map(([format, name, icon, hint]) => (
-              <Fragment key={format}>
-                {(format === 'quote' || format === 'bullet') && <ActionBar.Divider />}
-                <ActionBar.IconButton
-                  type="button"
-                  aria-label={name}
-                  icon={icon}
-                  keybindingHint={hint}
-                  disabled={disabled}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => apply(format)}
-                />
-              </Fragment>
-            ))}
-          </ActionBar>
-        )}
-      </div>
-      <div hidden={preview}>
-        <Textarea
-          block
-          id={id}
-          ref={input}
-          value={value}
-          onChange={(e) => change(e.target.value)}
-          rows={rows}
-          resize="vertical"
-          autoFocus={autoFocus}
-          disabled={disabled}
-          readOnly={readOnly}
-          onKeyDown={shortcut}
-          placeholder="Write in Markdown"
-        />
-      </div>
-      {preview && (
-        <div className="pp-preview">
-          <Markdown>{value || 'Nothing to preview.'}</Markdown>
-        </div>
-      )}
-    </div>
-  )
-}
 
 const health: Record<string, [string, string]> = {
   ON_TRACK: ['On track', 'GREEN'],
@@ -214,14 +54,9 @@ export function StatusLabel({value}: {value: string}) {
 function currentStatus(updates: StatusUpdate[], status: StatusUpdate) {
   const current = updates.find((s) => s.id === status.id)
   if (!current) throw new Error('This update is no longer available.')
-  if (
-    current.body !== status.body ||
-    current.status !== status.status ||
-    current.startDate !== status.startDate ||
-    current.targetDate !== status.targetDate
-  ) {
+  const fields = ['body', 'status', 'startDate', 'targetDate'] as const
+  if (fields.some((key) => current[key] !== status[key]))
     throw new Error('This update has changed. Cancel and review the latest version first.')
-  }
   return current
 }
 
@@ -251,7 +86,12 @@ export function StatusDialog({
           Object.assign(old, data)
         } else if (live) await api.addStatus(draft.id, data)
         else
-          draft.statusUpdates.unshift({...data, id: localId(), author: draft.viewer.login, createdAt: timestamp()})
+          draft.statusUpdates.unshift({
+            ...data,
+            id: localId(),
+            author: draft.viewer.login,
+            createdAt: timestamp(),
+          })
       },
       {forceRefresh: !status},
     )
@@ -314,11 +154,17 @@ export function projectChanges(current: SummaryEdit, edits: Edits) {
 function useProjectEditor() {
   const {p, commit, setNotice} = useDesk()
   const [edits, setEdits] = useState<Edits>({})
-  function change(key: TextKey, value: string) {
-    const next = {...edits}
-    if (value === p[key]) delete next[key]
-    else next[key] = {original: edits[key]?.original ?? p[key], value}
-    setEdits(next)
+  function field(key: TextKey) {
+    return {
+      label: labels[key],
+      value: edits[key]?.value ?? p[key],
+      change(value: string) {
+        const next = {...edits}
+        if (value === p[key]) delete next[key]
+        else next[key] = {original: edits[key]?.original ?? p[key], value}
+        setEdits(next)
+      },
+    }
   }
   async function save(setting?: Pick<SummaryEdit, 'public' | 'closed'>) {
     await commit(async (draft, live) => {
@@ -330,13 +176,7 @@ function useProjectEditor() {
     if (!setting) setEdits({})
     setNotice('Project updated')
   }
-  return {
-    change,
-    save,
-    dirty: !!Object.keys(edits).length,
-    cancel: () => setEdits({}),
-    get: (key: TextKey) => edits[key]?.value ?? p[key],
-  }
+  return {field, save, dirty: !!Object.keys(edits).length, cancel: () => setEdits({})}
 }
 
 function saveShortcut(e: KeyboardEvent<HTMLFormElement>) {
@@ -346,29 +186,83 @@ function saveShortcut(e: KeyboardEvent<HTMLFormElement>) {
   }
 }
 
-function DetailField({name}: {name: 'shortDescription' | 'readme'}) {
+type DetailName = 'shortDescription' | 'readme'
+type Editor = ReturnType<typeof useProjectEditor>
+
+function DetailInput({name, editor, autoFocus}: {name: DetailName; editor: Editor; autoFocus?: boolean}) {
   const {p, writing} = useDesk()
-  const {save, cancel, get, change, dirty} = useProjectEditor()
-  const [editing, setEditing] = useState(false)
+  const disabled = !p.canUpdate || writing
+  const field = editor.field(name)
+  if (name === 'readme') return <MarkdownEditor {...field} autoFocus={autoFocus} disabled={disabled} />
+  return (
+    <FormControl disabled={disabled}>
+      <FormControl.Label>{field.label}</FormControl.Label>
+      <Textarea
+        block
+        autoFocus={autoFocus}
+        rows={3}
+        resize="vertical"
+        value={field.value}
+        onChange={(e) => field.change(e.target.value)}
+      />
+    </FormControl>
+  )
+}
+
+function EditDetail({name, close}: {name: DetailName; close: () => void}) {
+  const {p, writing} = useDesk()
+  const editor = useProjectEditor()
   const [error, setError] = useState('')
+  const canSave = editor.dirty && p.canUpdate && !writing
+  return (
+    <form
+      className="formStack"
+      onKeyDown={saveShortcut}
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (!canSave) return
+        setError('')
+        try {
+          await editor.save()
+          close()
+        } catch (e) {
+          setError(message(e))
+        }
+      }}
+    >
+      <DetailInput name={name} editor={editor} autoFocus />
+      <Failure text={error} />
+      <div className="formActions">
+        <Button type="button" disabled={writing} onClick={close}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" disabled={!canSave}>
+          Save
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+function DetailField({name}: {name: DetailName}) {
+  const {p} = useDesk()
+  const [editing, setEditing] = useState(false)
   const readme = name === 'readme'
-  const label = labels[name]
   return (
     <section className="pp-section">
-      {!editing ? (
+      {editing ? (
+        <EditDetail name={name} close={() => setEditing(false)} />
+      ) : (
         <>
           <div className="pp-row">
-            <h3 className="grow">{label}</h3>
+            <h3 className="grow">{labels[name]}</h3>
             {p.canUpdate && (
               <IconButton
                 variant="invisible"
                 icon={PencilIcon}
                 size="small"
                 aria-label={readme ? 'Edit README' : 'Edit short description'}
-                onClick={() => {
-                  setError('')
-                  setEditing(true)
-                }}
+                onClick={() => setEditing(true)}
               />
             )}
           </div>
@@ -380,60 +274,6 @@ function DetailField({name}: {name: 'shortDescription' | 'readme'}) {
             <div className="pp-description">{p.shortDescription}</div>
           )}
         </>
-      ) : (
-        <form
-          className="formStack"
-          onKeyDown={saveShortcut}
-          onSubmit={async (e) => {
-            e.preventDefault()
-            if (!dirty || !p.canUpdate || writing) return
-            setError('')
-            try {
-              await save()
-              setEditing(false)
-            } catch (e) {
-              setError(message(e))
-            }
-          }}
-        >
-          {readme ? (
-            <MarkdownEditor
-              label={label}
-              value={get(name)}
-              change={(text) => change(name, text)}
-              autoFocus
-              disabled={writing}
-            />
-          ) : (
-            <FormControl disabled={writing}>
-              <FormControl.Label>{label}</FormControl.Label>
-              <Textarea
-                block
-                autoFocus
-                rows={3}
-                resize="vertical"
-                value={get(name)}
-                onChange={(e) => change(name, e.target.value)}
-              />
-            </FormControl>
-          )}
-          <Failure text={error} />
-          <div className="formActions">
-            <Button
-              type="button"
-              disabled={writing}
-              onClick={() => {
-                cancel()
-                setEditing(false)
-              }}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" disabled={writing || !p.canUpdate || !dirty}>
-              Save
-            </Button>
-          </div>
-        </form>
       )}
     </section>
   )
@@ -441,6 +281,7 @@ function DetailField({name}: {name: 'shortDescription' | 'readme'}) {
 
 export function ProjectDetails({close}: {close: () => void}) {
   const {p, commit, prompt, setModal, setNotice} = useDesk()
+  const canEditUpdates = p.canUpdate && !p.template
   function remove(status: StatusUpdate) {
     prompt({
       title: 'Delete status update?',
@@ -472,7 +313,7 @@ export function ProjectDetails({close}: {close: () => void}) {
               <h3 className="grow">
                 Status updates <CounterLabel>{p.statusUpdates.length}</CounterLabel>
               </h3>
-              {p.canUpdate && !p.template && (
+              {canEditUpdates && (
                 <Button size="small" leadingVisual={PlusIcon} onClick={() => setModal({type: 'update'})}>
                   Add update
                 </Button>
@@ -487,7 +328,7 @@ export function ProjectDetails({close}: {close: () => void}) {
                   <time dateTime={s.createdAt} className="muted">
                     {humanDate(s.createdAt)}
                   </time>
-                  {p.canUpdate && !p.template && (
+                  {canEditUpdates && (
                     <Menu
                       label="Status update options"
                       items={[
@@ -519,6 +360,23 @@ export function ProjectDetails({close}: {close: () => void}) {
   )
 }
 
+async function linkRepository(project: Project, live: boolean, input: string) {
+  const name = parseRepositoryName(input)
+  const matches = (repo?: Repo) => repo?.nameWithOwner.toLowerCase() === name.toLowerCase()
+  const duplicate = 'This repository is already linked.'
+  if (project.repositories.some(matches)) throw Error(duplicate)
+  const repo = live
+    ? await findRepository(name)
+    : (project.items.find((item) => matches(item.repo))?.repo ?? {
+        id: localId(),
+        nameWithOwner: name,
+        isPrivate: true,
+      })
+  if (project.repositories.some((r) => r.id === repo.id)) throw Error(duplicate)
+  if (live) await api.linkRepository(project.id, repo.id, true)
+  project.repositories.push(repo)
+}
+
 function Repositories() {
   const {p, live, commit, prompt, setNotice} = useDesk()
   function link(repo?: Repo) {
@@ -537,24 +395,7 @@ function Repositories() {
           if (repo) {
             if (remote) await api.linkRepository(draft.id, repo.id, false)
             draft.repositories = draft.repositories.filter((r) => r.id !== repo.id)
-          } else {
-            const name = input.replace(/^https:\/\/github\.com\//i, '').replace(/\/$/, '')
-            if (!/^[\w.-]+\/[\w.-]+$/.test(name)) throw new Error('Enter a repository as owner/name.')
-            if (draft.repositories.some((r) => r.nameWithOwner.toLowerCase() === name.toLowerCase())) {
-              throw new Error('This repository is already linked.')
-            }
-            const added = remote
-              ? await findRepository(name)
-              : (draft.items.find((i) => i.repo?.nameWithOwner.toLowerCase() === name.toLowerCase())?.repo ?? {
-                  id: localId(),
-                  nameWithOwner: name,
-                  isPrivate: true,
-                })
-            if (draft.repositories.some((r) => r.id === added.id))
-              throw new Error('This repository is already linked.')
-            if (remote) await api.linkRepository(draft.id, added.id, true)
-            draft.repositories.push(added)
-          }
+          } else await linkRepository(draft, remote, input)
         })
         setNotice(repo ? 'Repository unlinked' : 'Repository linked')
       },
@@ -620,8 +461,37 @@ function DefaultRepository() {
   )
 }
 
+function SettingRow({
+  title,
+  label = title,
+  children,
+  danger,
+  onClick,
+}: {
+  title: string
+  label?: string
+  children: ReactNode
+  danger?: boolean
+  onClick?: () => void
+}) {
+  const {writing} = useDesk()
+  return (
+    <div className="pp-row">
+      <div className="grow">
+        <strong>{title}</strong>
+        <div className="muted">{children}</div>
+      </div>
+      {onClick && (
+        <Button variant={danger ? 'danger' : 'default'} disabled={writing} onClick={onClick}>
+          {label}
+        </Button>
+      )}
+    </div>
+  )
+}
+
 function ProjectCopies() {
-  const {p, live, writing, prompt, commit, setModal, setNotice} = useDesk()
+  const {p, live, prompt, commit, setModal, setNotice} = useDesk()
   const templateLabel = p.template ? 'Remove from templates' : 'Make template'
   const changeTemplate = () =>
     prompt({
@@ -629,9 +499,7 @@ function ProjectCopies() {
       label: templateLabel,
       text: p.template
         ? 'Keep the project and stop offering it as an organization template.'
-        : 'Allow members of ' +
-          p.owner +
-          ' to use this project as a template. Status updates are unavailable for templates.',
+        : `Allow members of ${p.owner} to use this project as a template. Status updates are unavailable for templates.`,
       accept: async () => {
         await commit(async (draft, remote) => {
           if (draft.template !== p.template)
@@ -649,30 +517,16 @@ function ProjectCopies() {
           <h2 className="pp-section-title">Templates</h2>
           <div className="pp-list">
             {p.canUpdate && (
-              <div className="pp-row">
-                <div className="grow">
-                  <strong>{templateLabel}</strong>
-                  <div className="muted">
-                    {p.template
-                      ? 'This project is a template.'
-                      : 'Use this project as a starting point for other projects.'}
-                  </div>
-                </div>
-                <Button disabled={writing} onClick={changeTemplate}>
-                  {templateLabel}
-                </Button>
-              </div>
+              <SettingRow title={templateLabel} onClick={changeTemplate}>
+                {p.template
+                  ? 'This project is a template.'
+                  : 'Use this project as a starting point for other projects.'}
+              </SettingRow>
             )}
             {live && (
-              <div className="pp-row">
-                <div className="grow">
-                  <strong>Copy as template</strong>
-                  <div className="muted">Create a separate template in an organization.</div>
-                </div>
-                <Button disabled={writing} onClick={() => setModal({type: 'template'})}>
-                  Copy as template
-                </Button>
-              </div>
+              <SettingRow title="Copy as template" onClick={() => setModal({type: 'template'})}>
+                Create a separate template in an organization.
+              </SettingRow>
             )}
           </div>
         </>
@@ -681,15 +535,9 @@ function ProjectCopies() {
         <>
           <h2 className="pp-section-title">More options</h2>
           <div className="pp-list">
-            <div className="pp-row">
-              <div className="grow">
-                <strong>Make a copy</strong>
-                <div className="muted">Start a new project with this project's configuration.</div>
-              </div>
-              <Button disabled={writing} onClick={() => setModal({type: 'copy'})}>
-                Make a copy
-              </Button>
-            </div>
+            <SettingRow title="Make a copy" onClick={() => setModal({type: 'copy'})}>
+              Start a new project with this project's configuration.
+            </SettingRow>
           </div>
         </>
       )}
@@ -697,14 +545,80 @@ function ProjectCopies() {
   )
 }
 
-function General() {
-  const {p, live, writing, handle, prompt, removeProject} = useDesk()
-  const {save, cancel, dirty, get, change} = useProjectEditor()
-  const title = get('title')
+function DangerZone({save}: Pick<Editor, 'save'>) {
+  const {p, live, prompt, removeProject} = useDesk()
   const visibility = p.public ? 'Make private' : 'Make public'
   const lifecycle = p.closed ? 'Reopen project' : 'Close project'
   const canChangeState = p.canUpdate && (p.closed ? p.canReopen : p.canClose) !== false
-  const identifier = p.owner + '#' + p.number
+
+  function changeVisibility() {
+    prompt({
+      title: `Make “${p.title}” ${p.public ? 'private' : 'public'}?`,
+      text: !live
+        ? 'This changes the visibility setting of the local sample only.'
+        : p.public
+          ? 'Only people with access will be able to view the project.'
+          : 'Anyone on the internet will be able to view the project, including drafts. Private repository items keep their permissions.',
+      label: visibility,
+      danger: true,
+      accept: () => save({public: !p.public}),
+    })
+  }
+
+  function changeState() {
+    prompt({
+      title: lifecycle + '?',
+      label: lifecycle,
+      danger: !p.closed,
+      text: `Move “${p.title}” to the ${p.closed ? 'open' : 'closed'} projects list? All project items will be preserved.`,
+      accept: () => save({closed: !p.closed}),
+    })
+  }
+
+  function confirmDelete() {
+    const identifier = p.owner + '#' + p.number
+    prompt({
+      title: `Delete “${p.title}” from GitHub?`,
+      label: 'Delete this project',
+      danger: true,
+      text: `Everyone will lose the project, drafts, fields and views. Repository issues and pull requests will remain.\n\nType ${identifier} to confirm.`,
+      input: '',
+      hint: 'Project identifier',
+      confirmation: identifier,
+      accept: (text) => removeProject(p, text),
+    })
+  }
+
+  return (
+    <>
+      <h2 className="pp-section-title">Danger zone</h2>
+      <div className="pp-list pp-danger">
+        <SettingRow
+          title="Change visibility"
+          label={visibility}
+          danger
+          onClick={p.canUpdate ? changeVisibility : undefined}
+        >
+          This project is {p.public ? 'public' : 'private'}.
+        </SettingRow>
+        <SettingRow title={lifecycle} danger onClick={canChangeState ? changeState : undefined}>
+          {p.closed ? 'Return this project to the open projects list.' : 'You can reopen this project later.'}
+        </SettingRow>
+        {live && p.canUpdate && (
+          <SettingRow title="Delete project" label="Delete this project" danger onClick={confirmDelete}>
+            Permanently delete this project and its drafts.
+          </SettingRow>
+        )}
+      </div>
+    </>
+  )
+}
+
+function General() {
+  const {p, writing, handle} = useDesk()
+  const editor = useProjectEditor()
+  const title = editor.field('title')
+  const canSave = editor.dirty && p.canUpdate && !writing && !!title.value.trim()
   return (
     <>
       <h2 className="pp-heading">Project settings</h2>
@@ -713,32 +627,17 @@ function General() {
         onKeyDown={saveShortcut}
         onSubmit={(e) => {
           e.preventDefault()
-          if (!dirty || !p.canUpdate || writing || !title.trim()) return
-          void handle(() => save())
+          if (canSave) void handle(() => editor.save())
         }}
       >
         <FormControl required disabled={!p.canUpdate || writing}>
-          <FormControl.Label>{labels.title}</FormControl.Label>
-          <TextInput block value={title} onChange={(e) => change('title', e.target.value)} />
+          <FormControl.Label>{title.label}</FormControl.Label>
+          <TextInput block value={title.value} onChange={(e) => title.change(e.target.value)} />
         </FormControl>
         <DefaultRepository />
-        <FormControl disabled={!p.canUpdate || writing}>
-          <FormControl.Label>{labels.shortDescription}</FormControl.Label>
-          <Textarea
-            block
-            resize="vertical"
-            rows={3}
-            value={get('shortDescription')}
-            onChange={(e) => change('shortDescription', e.target.value)}
-          />
-        </FormControl>
+        <DetailInput name="shortDescription" editor={editor} />
         {p.canUpdate ? (
-          <MarkdownEditor
-            label="README"
-            value={get('readme')}
-            disabled={writing}
-            change={(readme) => change('readme', readme)}
-          />
+          <DetailInput name="readme" editor={editor} />
         ) : (
           <div>
             <strong>README</strong>
@@ -747,11 +646,11 @@ function General() {
         )}
         {p.canUpdate && (
           <div className="pp-row">
-            <Button type="submit" variant="primary" disabled={!title.trim() || !dirty || writing}>
+            <Button type="submit" variant="primary" disabled={!canSave}>
               Save changes
             </Button>
-            {dirty && (
-              <Button type="button" variant="invisible" disabled={writing} onClick={cancel}>
+            {editor.dirty && (
+              <Button type="button" variant="invisible" disabled={writing} onClick={editor.cancel}>
                 Cancel
               </Button>
             )}
@@ -759,95 +658,7 @@ function General() {
         )}
       </form>
       <ProjectCopies />
-      <h2 className="pp-section-title">Danger zone</h2>
-      <div className="pp-list pp-danger">
-        <div className="pp-row">
-          <div className="grow">
-            <strong>Change visibility</strong>
-            <div className="muted">This project is {p.public ? 'public' : 'private'}.</div>
-          </div>
-          {p.canUpdate && (
-            <Button
-              variant="danger"
-              disabled={writing}
-              onClick={() =>
-                prompt({
-                  title: 'Make “' + p.title + '” ' + (p.public ? 'private' : 'public') + '?',
-                  text: !live
-                    ? 'This changes the visibility setting of the local sample only.'
-                    : p.public
-                      ? 'Only people with access will be able to view the project.'
-                      : 'Anyone on the internet will be able to view the project, including drafts. Private repository items keep their permissions.',
-                  label: visibility,
-                  danger: true,
-                  accept: () => save({public: !p.public}),
-                })
-              }
-            >
-              {visibility}
-            </Button>
-          )}
-        </div>
-        <div className="pp-row">
-          <div className="grow">
-            <strong>{lifecycle}</strong>
-            <div className="muted">
-              {p.closed ? 'Return this project to the open projects list.' : 'You can reopen this project later.'}
-            </div>
-          </div>
-          {canChangeState && (
-            <Button
-              variant="danger"
-              disabled={writing}
-              onClick={() =>
-                prompt({
-                  title: lifecycle + '?',
-                  label: lifecycle,
-                  danger: !p.closed,
-                  text:
-                    'Move “' +
-                    p.title +
-                    '” to the ' +
-                    (p.closed ? 'open' : 'closed') +
-                    ' projects list? All project items will be preserved.',
-                  accept: () => save({closed: !p.closed}),
-                })
-              }
-            >
-              {lifecycle}
-            </Button>
-          )}
-        </div>
-        {live && p.canUpdate && (
-          <div className="pp-row">
-            <div className="grow">
-              <strong>Delete project</strong>
-              <div className="muted">Permanently delete this project and its drafts.</div>
-            </div>
-            <Button
-              variant="danger"
-              disabled={writing}
-              onClick={() =>
-                prompt({
-                  title: 'Delete “' + p.title + '” from GitHub?',
-                  label: 'Delete this project',
-                  danger: true,
-                  text:
-                    'Everyone will lose the project, drafts, fields and views. Repository issues and pull requests will remain.\n\nType ' +
-                    identifier +
-                    ' to confirm.',
-                  input: '',
-                  hint: 'Project identifier',
-                  confirmation: identifier,
-                  accept: (text) => removeProject(p, text),
-                })
-              }
-            >
-              Delete this project
-            </Button>
-          </div>
-        )}
-      </div>
+      <DangerZone save={editor.save} />
     </>
   )
 }
@@ -861,66 +672,70 @@ const icons: Record<string, typeof CalendarIcon> = {
   MULTI_SELECT: MultiSelectIcon,
 }
 
+function GitHubLink({
+  icon,
+  url,
+  label,
+  tooltip,
+}: {
+  icon: ReactNode
+  url: string
+  label: string
+  tooltip?: string
+}) {
+  const {live, openGitHub} = useDesk()
+  if (!live) return null
+  return (
+    <NavButton
+      icon={icon}
+      label={label}
+      onClick={() => openGitHub(url)}
+      tooltip={tooltip}
+      trailing={<MarkGithubIcon />}
+    />
+  )
+}
+
 export function Settings() {
-  const {p, live, openGitHub, fieldDialog} = useDesk()
+  const {p, fieldDialog} = useDesk()
   const [repos, setRepos] = useState(false)
   return (
     <div className="pp-layout">
       <NavList className="pp-nav" aria-label="Project settings">
-        <NavList.Item as="button" aria-current={!repos ? 'page' : undefined} onClick={() => setRepos(false)}>
-          <NavList.LeadingVisual>
-            <GearIcon />
-          </NavList.LeadingVisual>
-          Project settings
-        </NavList.Item>
-        {live && (
-          <NavList.Item
-            as="button"
-            onClick={() => openGitHub(p.url + '/settings/access')}
-            tooltipText="Manage access on GitHub"
-          >
-            <NavList.LeadingVisual>
-              <PeopleIcon />
-            </NavList.LeadingVisual>
-            Manage access
-            <NavList.TrailingVisual>
-              <LinkExternalIcon />
-            </NavList.TrailingVisual>
-          </NavList.Item>
-        )}
-        <NavList.Item as="button" aria-current={repos ? 'page' : undefined} onClick={() => setRepos(true)}>
-          <NavList.LeadingVisual>
-            <RepoIcon />
-          </NavList.LeadingVisual>
-          Linked repositories
-        </NavList.Item>
+        <NavButton
+          icon={<GearIcon />}
+          label="Project settings"
+          current={!repos}
+          onClick={() => setRepos(false)}
+        />
+        <GitHubLink
+          icon={<PeopleIcon />}
+          url={p.url + '/settings/access'}
+          label="Manage access"
+          tooltip="Manage access on GitHub"
+        />
+        <NavButton
+          icon={<RepoIcon />}
+          label="Linked repositories"
+          current={repos}
+          onClick={() => setRepos(true)}
+        />
         <NavList.Group title="Fields">
           {p.fields
             .filter((f) => writableTypes.includes(f.type))
             .map((f) => {
               const Icon = icons[f.type]
               return (
-                <NavList.Item key={f.id} as="button" onClick={() => fieldDialog(f)}>
-                  <NavList.LeadingVisual>
-                    <Icon />
-                  </NavList.LeadingVisual>
-                  {f.name}
-                  {f.isIssueField && (
-                    <NavList.TrailingVisual>
-                      <LinkIcon aria-label="Issue field" />
-                    </NavList.TrailingVisual>
-                  )}
-                </NavList.Item>
+                <NavButton
+                  key={f.id}
+                  icon={<Icon />}
+                  label={f.name}
+                  onClick={() => fieldDialog(f)}
+                  trailing={f.isIssueField && <LinkIcon aria-label="Issue field" />}
+                />
               )
             })}
-          {p.canUpdate && (
-            <NavList.Item as="button" onClick={() => fieldDialog()}>
-              <NavList.LeadingVisual>
-                <PlusIcon />
-              </NavList.LeadingVisual>
-              New field
-            </NavList.Item>
-          )}
+          {p.canUpdate && <NavButton icon={<PlusIcon />} label="New field" onClick={() => fieldDialog()} />}
         </NavList.Group>
       </NavList>
       <div className="pp-body" hidden={repos}>
@@ -950,46 +765,28 @@ export function Workflows() {
   return (
     <div className="pp-layout">
       <NavList className="pp-nav" aria-label="Project workflows">
-        {live && (
-          <NavList.Item as="button" onClick={() => openGitHub(workflowsURL + '/issue-status-sync')}>
-            <NavList.LeadingVisual>
-              <LinkIcon />
-            </NavList.LeadingVisual>
-            Sync with issue status
-            <NavList.TrailingVisual>
-              <LinkExternalIcon />
-            </NavList.TrailingVisual>
-          </NavList.Item>
-        )}
+        <GitHubLink
+          icon={<LinkIcon />}
+          url={workflowsURL + '/issue-status-sync'}
+          label="Sync with issue status"
+        />
         <NavList.Group title="Default workflows">
           {p.workflows.map((w) => (
-            <NavList.Item
+            <NavButton
               key={w.id}
-              as="button"
-              aria-current={w === selected ? 'page' : undefined}
+              label={w.name}
+              current={w === selected}
               onClick={() => setId(w.id)}
-            >
-              <NavList.LeadingVisual>
+              icon={
                 <DotFillIcon
                   fill={w.enabled ? 'var(--fgColor-success)' : 'var(--fgColor-muted)'}
                   aria-label={w.enabled ? 'Enabled' : 'Disabled'}
                 />
-              </NavList.LeadingVisual>
-              {w.name}
-            </NavList.Item>
+              }
+            />
           ))}
         </NavList.Group>
-        {live && (
-          <NavList.Item as="button" onClick={() => openGitHub(workflowsURL)}>
-            <NavList.LeadingVisual>
-              <WorkflowIcon />
-            </NavList.LeadingVisual>
-            All workflows on GitHub
-            <NavList.TrailingVisual>
-              <LinkExternalIcon />
-            </NavList.TrailingVisual>
-          </NavList.Item>
-        )}
+        <GitHubLink icon={<WorkflowIcon />} url={workflowsURL} label="All workflows on GitHub" />
       </NavList>
       <div className="pp-body">
         <div className="pp-content">
@@ -1006,7 +803,8 @@ export function Workflows() {
                 />
               </div>
               <div className="pp-row muted">
-                <WorkflowIcon /> Workflow #{selected.number} · {enabled} of {p.workflows.length} workflows enabled
+                <WorkflowIcon /> Workflow #{selected.number} · {enabled} of {p.workflows.length} workflows
+                enabled
               </div>
               {selected.createdAt && (
                 <div className="pp-workflows pp-list">
@@ -1029,7 +827,7 @@ export function Workflows() {
           {live ? (
             <div className="pp-workflows">
               <p>Manage triggers, filters and actions for {p.title} on GitHub.</p>
-              <Button leadingVisual={LinkExternalIcon} onClick={() => openGitHub(target)}>
+              <Button leadingVisual={MarkGithubIcon} onClick={() => openGitHub(target)}>
                 Manage on GitHub
               </Button>
             </div>

@@ -203,11 +203,15 @@ test('explicit repository denials block only affected edits before the first wri
 
 test('issue fields use the organization ID for values and deletion', async () => {
   const f = {...status, type: 'NUMBER', issueFieldId: 'IF'}
-  replies.push({}, {success: true})
+  replies.push({}, {}, {}, {success: true})
   await api.setValue('P', 'R', f, 0, issue)
+  await api.setValue('P', 'R', {...f, type: 'DATE'}, '2027-07-01', issue)
+  await api.setValue('P', 'R', {...f, type: 'TEXT'}, 'Orbit', issue)
   await api.setValue('P', 'R', f, null, issue)
   expect(calls).toEqual([
     ['setIssueFieldValue', {issueId: 'issue', issueFields: [{fieldId: 'IF', numberValue: 0}]}],
+    ['setIssueFieldValue', {issueId: 'issue', issueFields: [{fieldId: 'IF', dateValue: '2027-07-01'}]}],
+    ['setIssueFieldValue', {issueId: 'issue', issueFields: [{fieldId: 'IF', textValue: 'Orbit'}]}],
     ['deleteIssueFieldValue', {issueId: 'issue', fieldId: 'IF'}],
   ])
 })
@@ -371,6 +375,41 @@ test('copy and template operations use the new project ID only', async () => {
     ['copyProjectV2', {ownerId: 'owner', projectId: 'original', title: 'Copy'}],
     ['markProjectV2AsTemplate', {projectId: 'copy'}],
   ])
+})
+
+test('a failed follow-up identifies the created view or project and keeps the cause', async () => {
+  const rejected = new Error('Denied')
+  const url = 'https://github.com/orgs/acme/projects/9'
+  replies.push(
+    {projectV2View: {id: 'V', number: 1}},
+    rejected,
+    {owner: {id: 'org'}},
+    {projectV2: {id: 'P', number: 9, url}},
+    rejected,
+  )
+  await expect(api.createView('P', view, fields)).rejects.toMatchObject({
+    cause: rejected,
+    message: expect.stringContaining(view.name),
+  })
+  await expect(api.newProject('acme', false, 'Demo', undefined, true)).rejects.toMatchObject({
+    cause: rejected,
+    message: expect.stringContaining(url),
+  })
+  expect(calls.map(([name]) => name)).toEqual([
+    'createProjectV2View',
+    'updateProjectV2View',
+    'projectOwner',
+    'createProjectV2',
+    'markProjectV2AsTemplate',
+  ])
+})
+
+test('failed edits without a successful first write keep the original error', async () => {
+  const rejected = new Error('Denied')
+  replies.push(rejected, rejected)
+  await expect(api.addItem('P', {contentId: 'existing'})).rejects.toBe(rejected)
+  await expect(api.editItem(issue, {assigneeIds: []})).rejects.toBe(rejected)
+  expect(calls.map(([name]) => name)).toEqual(['addProjectV2ItemById', 'removeAssigneesFromAssignable'])
 })
 
 test('issue fields use organization options, iterations keep server-generated IDs', async () => {

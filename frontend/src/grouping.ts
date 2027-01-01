@@ -20,10 +20,9 @@ export function groupValue(field: Field, name: string): ValueChange | undefined 
 export function placement(all: Item[], rows: Item[], slot: number, id: string) {
   if (!rows.length || rows[slot]?.id === id || rows[slot - 1]?.id === id) return
   const active = all.filter((i) => !i.archived)
-  const previous = active[active.findIndex((i) => i.id === id) - 1]?.id ?? null
-  const others = active.filter((i) => i.id !== id)
-  const after = slot ? rows[slot - 1].id : (others[others.findIndex((i) => i.id === rows[0].id) - 1]?.id ?? null)
-  if (after !== previous) return after
+  const before = (key: string) => active[active.findIndex((i) => i.id === key) - 1]?.id ?? null
+  const after = slot ? rows[slot - 1].id : before(rows[0].id)
+  if (after !== id && after !== before(id)) return after
 }
 
 type Move = {field: Field; from: string; to: string}

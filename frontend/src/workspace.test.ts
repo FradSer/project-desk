@@ -56,6 +56,41 @@ test('opening the sample cancels a pending read and serializes credential change
   expect(await Promise.all([pending, retry])).toEqual([false, true])
 })
 
+test('an edit supersedes one shared refresh and its late result cannot replace the edit', async () => {
+  const {session, load} = setup()
+  await session.connect(target)
+  let finish!: (p: ReturnType<typeof sample>) => void
+  load.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+  const pending = session.refresh()
+  await session.refresh()
+  expect(load).toHaveBeenCalledTimes(2)
+  await session.commit((p) => { p.title = 'Saved' }, {local: true})
+  finish({...sample(), id: 'stale'})
+  await pending
+  await session.commit((p) => {
+    expect(p.id).toBe('connected')
+    expect(p.title).toBe('Saved')
+  }, {local: true})
+})
+
+test('switching projects and starting another write are blocked until the pending write finishes', async () => {
+  const {session, load} = setup()
+  await session.connect(target)
+  let finish!: () => void
+  const pending = session.commit(() => new Promise<void>((resolve) => (finish = resolve)), {local: true})
+  session.showSample()
+  await session.refresh()
+  await expect(session.connect(target)).rejects.toThrow('edit to finish')
+  await expect(session.commit(() => {})).rejects.toThrow('operation to finish')
+  expect(load).toHaveBeenCalledTimes(1)
+  finish()
+  await pending
+  await session.commit((p, remote) => {
+    expect(p.id).toBe('connected')
+    expect(remote).toBeTrue()
+  }, {local: true})
+})
+
 test('a reviewed edit rechecks token scope even when GitHub still reports viewerCanUpdate', async () => {
   const {session, load} = setup()
   await session.connect(target)

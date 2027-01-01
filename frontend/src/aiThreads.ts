@@ -1,17 +1,22 @@
-import {useEffect, useMemo, useRef, useState} from 'react'
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {planChanges} from './aiActions'
 import type {AIChat, ChatLine} from './aiChat'
-import {buildAIContext} from './aiContext'
+import {buildAIContext, sameSource, type ChatSource} from './aiContext'
 import {aiSession} from './aiSettings'
 import {useDesk} from './desk'
+import type {ChatEntry} from './panels'
+import type {Item} from './model'
 import {localId, message, remember, stored} from './project'
 
-type Summary = {id: string; title: string}
+type Summary = {id: string; title: string; itemId?: string; updatedAt?: number}
 type Thread = Summary & {
+  chosen?: boolean
+  description?: string
   question?: string
   lines?: ChatLine[]
   pending?: string
   partial?: string
+  pendingSource?: ChatSource
   unread?: boolean
   error?: string
   review?: ReturnType<typeof planChanges>
@@ -19,14 +24,104 @@ type Thread = Summary & {
   readOnly?: boolean
 }
 const prefix = 'desk:ai:chats:'
-const empty = (): Thread => ({id: localId(), title: ''})
+const empty = (itemId?: string): Thread => ({id: localId(), title: '', itemId})
+const summary = ({id, title, itemId, updatedAt}: Summary) => ({id, title, itemId, updatedAt})
 type Session = {scope: string; ready: Promise<AIChat>}
+// Navigation state stays in memory, outside both the history index and the model context.
+type ChatViewport = {
+  reading?: {top: number; block: number; inset: number}
+  cursor?: Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'scrollTop'>
+}
+export type Skill = {name: string; prompt: string}
 // A workspace can remount while Pi is still committing the previous writer's cancellation.
 const closing = new Map<string, Promise<void>>()
 
 function initial(key: string): Thread[] {
   const saved = aiSession()?.keepChat ? stored<Summary[]>(key, []) : []
-  return saved.length ? saved.map(({id, title}) => ({id, title})) : [empty()]
+  return saved.map(summary)
+}
+
+// Settings can reopen the history store. Keep unsent text in its own scope,
+// without copying a conversation or its description opt-in to a new provider.
+export function restoreDrafts(saved: Thread[], previous: Thread[], moved?: Map<string, string>) {
+  const drafts = previous
+    .filter((t) => t.question)
+    .map((t) => {
+      const draft = {...empty(t.itemId), question: t.question, chosen: t.chosen}
+      moved?.set(t.id, draft.id)
+      return draft
+    })
+  const keep = new Set(previous.filter((t) => t.chosen && !t.question).map((t) => t.id))
+  return [...drafts, ...saved.map((t) => (keep.has(t.id) ? {...t, chosen: true} : t))]
+}
+
+// Each mounted panel keeps its own chat. A new panel (or a deleted chat)
+// falls back to the last conversation the user viewed in this scope.
+export function currentThread(threads: Thread[], itemId?: string, threadId?: string) {
+  return (
+    (threadId ? threads.find((t) => t.id === threadId && t.itemId === itemId) : undefined) ??
+    threads.find((t) => t.itemId === itemId && t.chosen) ??
+    threads.find((t) => t.itemId === itemId)
+  )
+}
+
+// Tab order follows the user, independently of history's most recent message.
+export function setTabOpen(ids: string[], id: string, open: boolean) {
+  if (ids.includes(id) === open) return ids
+  return open ? [...ids, id] : ids.filter((tab) => tab !== id)
+}
+
+export function chooseThread(threads: Thread[], target: Thread) {
+  const list = threads.some((t) => t.id === target.id) ? threads : [target, ...threads]
+  return list.map((t) => {
+    if (t.id === target.id) return {...t, chosen: true, unread: false}
+    return t.itemId === target.itemId && t.chosen ? {...t, chosen: false} : t
+  })
+}
+
+// Move unsent text to another model only on explicit request.
+export function moveDraft(threads: Thread[], source: Thread) {
+  if (!source.question?.trim()) return threads
+  const next = {...empty(source.itemId), question: source.question}
+  return chooseThread(
+    threads.map((t) => (t.id === source.id ? {...t, question: ''} : t)),
+    next,
+  )
+}
+
+export function newThread(threads: Thread[], itemId?: string) {
+  return threads.find((t) => t.itemId === itemId && !t.title && !t.question?.trim()) ?? empty(itemId)
+}
+
+export const questionLimit = 4000
+
+// Keep quoted project text out of tab titles and the history index.
+export function questionTitle(question = '') {
+  const text = question.trim()
+  const subject = text.split('\n').find((line) => line.trim() && !line.trimStart().startsWith('>'))
+  return subject?.trim().slice(0, 80) ?? (text ? 'Quoted text' : '')
+}
+
+// Preview notes and descriptions stay local. Only the reference and title enter the draft.
+export function itemQuote({number, repo, title}: Pick<Item, 'number' | 'repo' | 'title'>) {
+  return number ? `${repo?.nameWithOwner ?? ''}#${number} ${title}` : title
+}
+
+// A selection, preview or file becomes editable prompt text. Nothing is sent on attach.
+export function quoteDraft(draft: string, text: string, name?: string) {
+  const content = text.replace(/\r\n?/g, '\n').trim()
+  if (!content || /[\0\uFFFD]/.test(content)) throw Error('Choose non-empty UTF-8 text.')
+  const quote = (name ? name + '\n' : '') + content.replace(/^/gm, '> ')
+  const next = (draft ? draft + '\n\n' : '') + quote + '\n\n'
+  if (next.length > questionLimit)
+    throw Error('The combined question is over 4,000 characters. Shorten the draft or quote.')
+  return next
+}
+
+// Opting in covers the saved text the user previewed, never a later edit.
+export function sharedDescription(source?: ChatSource): string | undefined {
+  const row = source?.text.split('\n', 2)[1]
+  return row && JSON.parse(row).description
 }
 
 async function erase(id: string) {
@@ -35,103 +130,61 @@ async function erase(id: string) {
   await IndexedDbStorage.delete(prefix + id)
 }
 
-// Keep Pi sessions alive while minimized. A thread owns one harness and one cancellation signal.
-export function useThreads(visible: boolean) {
-  const {
-    base,
-    p,
-    view,
-    visibleItems: items,
-    selected,
-    slice,
-    expanded,
-    collapsed,
-    table,
-    setNotice,
-  } = useDesk()
+// The workspace owns sessions, even after a sidebar is covered or closed.
+// A given thread has only one writer and one cancellation signal.
+export function useThreadStore() {
+  const {base, panels, setNotice} = useDesk()
   const key = prefix + base
   const config = aiSession()
   const [threads, setThreads] = useState(() => initial(key))
-  const [id, choose] = useState(threads[0].id)
-  const thread = threads.find((t) => t.id === id) ?? threads[0]
+  const [tabIds, setTabIds] = useState<string[]>([])
+  const [panelThreads, setPanelThreads] = useState<Record<string, string>>({})
+  const top = panels.at(-1)
+  function selectInPanel(id: string) {
+    if (top?.kind === 'ai') setPanelThreads((old) => (old[top.id] === id ? old : {...old, [top.id]: id}))
+  }
+  function select(target: Thread) {
+    selectInPanel(target.id)
+    setThreads((list) => chooseThread(list, target))
+  }
+  function showTab(id: string, open: boolean) {
+    setTabIds((ids) => setTabOpen(ids, id, open))
+  }
+  const tabs = useMemo(() => {
+    const byId = new Map(threads.map((t) => [t.id, t]))
+    return tabIds.flatMap((id) => byId.get(id) ?? [])
+  }, [threads, tabIds])
+  const [custom, setCustom] = useState(() => stored<Skill[]>(base + ':skills', []))
+  function saveSkills(skills: Skill[]) {
+    remember(base + ':skills', skills)
+    setCustom(skills)
+  }
   const sessions = useRef(new Map<string, Session>()).current
   const requests = useRef(new Map<string, AbortController>()).current
   const viewing = useRef('')
-  viewing.current = visible ? id : ''
-  const canManage = !!config?.tools && p.canUpdate
-  const context = useMemo(
-    () => (visible ? buildAIContext(p, view, items, selected, canManage, table?.order) : undefined),
-    [visible, p, view, items, selected, canManage, table?.order],
-  )
-  const scope = useMemo(
-    () =>
-      context &&
-      JSON.stringify([
-        base,
-        view.id,
-        context.itemIds,
-        context.text,
-        canManage,
-        config?.provider ?? 'custom',
-        config?.baseURL,
-        config?.model,
-      ]),
-    [context, base, view.id, canManage, config],
-  )
-  const stale = thread.readOnly || (!!thread.scope && thread.scope !== scope)
-  const selectedItem =
-    !stale && selected.length === 1 && context?.count === 1
-      ? items.find((item) => item.id === context.itemIds[0])
-      : undefined
-  const recheck = thread.readOnly && thread.scope !== scope
-  const loading = !!thread.title && (!thread.lines || recheck) && !thread.pending && !thread.error
-
-  function update(change: Partial<Thread>) {
-    setThreads((list) => list.map((t) => (t.id === id ? {...t, ...change} : t)))
-  }
-
+  const viewports = useRef(new Map<string, ChatViewport>()).current
+  const active = top?.kind === 'ai' && !top.history ? top : undefined
+  const visible = active && currentThread(threads, active.itemId, panelThreads[active.id])
+  useLayoutEffect(() => {
+    viewing.current = visible?.id ?? ''
+    if (active && visible && (panelThreads[active.id] !== visible.id || !visible.chosen || visible.unread))
+      select(visible)
+  }, [active, visible?.id, visible?.chosen, visible?.unread, panelThreads])
+  useEffect(() => {
+    setPanelThreads((old) => {
+      const ids = Object.keys(old)
+      const open = ids.filter((id) => panels.some((entry) => entry.id === id))
+      return open.length === ids.length ? old : Object.fromEntries(open.map((id) => [id, old[id]]))
+    })
+  }, [panels])
+  useEffect(() => {
+    setThreads((list) => list.map((t) => (t.description ? {...t, description: undefined} : t)))
+  }, [config?.provider, config?.baseURL, config?.model])
   function saveIndex(list: Thread[]) {
     if (!config?.keepChat) return
-    const saved = list.filter((t) => t.title).map(({id, title}) => ({id, title}))
+    const saved = list.filter((t) => t.title).map(summary)
     remember(key, saved.length ? saved : undefined)
   }
-
-  function connect() {
-    let session = sessions.get(id)
-    if (!session) {
-      if (!config || !context || !scope) throw Error('Open AI settings first.')
-      const selection = JSON.stringify([base, view.id, context.itemIds])
-      const ready = Promise.all([import('./aiChat'), closing.get(id)]).then(([{openChat}]) =>
-        openChat(config, context.text, prefix + id, canManage, selection),
-      )
-      // A minimized chat can reopen on another selection while Pi is still loading.
-      session = {scope, ready}
-      sessions.set(id, session)
-    }
-    return session
-  }
-
-  useEffect(() => {
-    if (!visible || !loading || !config) return
-    const session = connect()
-    let disposed = false
-    session.ready
-      .then(async (chat) => {
-        // A saved thread may first open on a different view. Recheck when the user returns.
-        if (disposed) return
-        if (chat.readOnly) await release(id)
-        if (disposed) return
-        update({lines: [...chat.history], readOnly: chat.readOnly, scope: session.scope})
-      })
-      .catch(() => {
-        if (disposed) return
-        sessions.delete(id)
-        update({error: 'Could not open this chat. Try a new chat or check AI settings.', readOnly: true})
-      })
-    return () => {
-      disposed = true
-    }
-  }, [visible, id, loading, config, scope, thread.scope])
 
   async function release(target: string) {
     requests.get(target)?.abort()
@@ -157,30 +210,21 @@ export function useThreads(visible: boolean) {
     [],
   )
 
-  function select(target: string) {
-    choose(target)
-    setThreads((list) => list.map((t) => (t.id === target ? {...t, unread: false} : t)))
-  }
-  function start() {
-    const blank = threads.find((t) => !t.title)
-    if (blank) return select(blank.id)
-    const next = empty()
-    setThreads((list) => [next, ...list])
-    choose(next.id)
-  }
   async function remove(target: string) {
     const remaining = threads.filter((t) => t.id !== target)
-    if (!remaining.length) remaining.push(empty())
-    saveIndex(remaining)
-    try {
-      await release(target)
-      if (config?.keepChat) await erase(target)
-    } catch (error) {
-      saveIndex(threads)
-      throw error
+    await release(target)
+    if (config?.keepChat && threads.some((t) => t.id === target && t.title)) {
+      saveIndex(remaining)
+      try {
+        await erase(target)
+      } catch (error) {
+        saveIndex(threads)
+        throw error
+      }
     }
-    setThreads((list) => (list.length === 1 ? remaining : list.filter((t) => t.id !== target)))
-    if (target === id) choose(remaining[0].id)
+    viewports.delete(target)
+    showTab(target, false)
+    setThreads((list) => list.filter((t) => t.id !== target))
   }
   async function reset(forget: boolean, apply: () => Promise<void>) {
     if (!forget) await apply()
@@ -198,18 +242,168 @@ export function useThreads(visible: boolean) {
       for (const name of keys) remember(name, undefined)
       await apply()
     } finally {
-      const list = initial(key)
-      setThreads(list)
-      choose(list[0].id)
+      viewports.clear()
+      const saved = initial(key)
+      const moved = new Map<string, string>()
+      const restored = aiSession() ? restoreDrafts(saved, threads, moved) : saved
+      const nextId = (id: string) => moved.get(id) ?? id
+      const available = new Set(restored.map((t) => t.id))
+      setThreads(restored)
+      setTabIds((ids) => ids.map(nextId).filter((id) => available.has(id)))
+      setPanelThreads((old) => Object.fromEntries(Object.entries(old).map(([key, id]) => [key, nextId(id)])))
     }
   }
+  return {
+    threads,
+    tabs,
+    panelThreads,
+    continueDraft(thread: Thread) {
+      const list = moveDraft(threads, thread)
+      const target = currentThread(list, thread.itemId)
+      if (target) selectInPanel(target.id)
+      setThreads(list)
+    },
+    select,
+    showTab,
+    setThreads,
+    sessions,
+    requests,
+    viewing,
+    viewports,
+    saveIndex,
+    release,
+    remove,
+    reset,
+    custom,
+    saveSkills,
+  }
+}
+
+export type ThreadStore = ReturnType<typeof useThreadStore>
+
+export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean) {
+  const {itemId} = entry
+  const {base, p, view, visibleItems, selected: selection, slice, expanded, collapsed, table} = useDesk()
+  const {threads, select, setThreads, sessions, requests, viewing, saveIndex, release} = store
+  const config = aiSession()
+  const current = currentThread(threads, itemId, store.panelThreads[entry.id])
+  const thread = useMemo(() => current ?? empty(itemId), [current, itemId])
+  const {id} = thread
+  const viewport = useMemo<ChatViewport>(() => store.viewports.get(id) ?? {}, [store.viewports, id])
+  useLayoutEffect(() => {
+    if (active && current) store.viewports.set(id, viewport)
+  }, [active, current?.id, store.viewports, id, viewport])
+
+  const selected = itemId ? [itemId] : selection
+  const items = itemId && table ? table.detailItems : visibleItems
+  const lastSource = thread.pendingSource ?? thread.lines?.at(-1)?.source
+  const body = itemId && items.find((i) => i.id === itemId)?.body
+  const includeDescription = !!body && (thread.description ?? sharedDescription(lastSource)) === body
+  const canManage = !!config?.tools && p.canUpdate && (!itemId || visibleItems.some((i) => i.id === itemId))
+  const context = useMemo(() => {
+    const target = itemId ? {itemId, includeDescription} : selection
+    return buildAIContext(p, view, items, target, canManage, table?.order)
+  }, [p, view, items, selection, itemId, includeDescription, canManage, table?.order])
+  const scope = JSON.stringify([
+    base,
+    itemId,
+    canManage,
+    config?.provider ?? 'custom',
+    config?.baseURL,
+    config?.model,
+  ])
+  const source: ChatSource = {
+    text: context.text,
+    itemIds: context.itemIds,
+    viewId: view.id,
+    viewName: view.name,
+    selected: selected.length === 1 ? selected[0] : undefined,
+  }
+  // A different view can continue the chat, but cannot reuse the previous turn's actions.
+  const readOnly = !!thread.readOnly || (!!thread.scope && thread.scope !== scope)
+  const stale = readOnly || !sameSource(lastSource, source)
+  const canAsk = context.count > 0 || (!itemId && (canManage || !!thread.lines?.length))
+  const visibleItem =
+    selected.length === 1 && context.count === 1
+      ? items.find((item) => item.id === context.itemIds[0])
+      : undefined
+  const selectedItem = readOnly ? undefined : visibleItem
+  const recheck = thread.readOnly && thread.scope !== scope
+  const loading = !!thread.title && (!thread.lines || recheck) && !thread.pending && !thread.error
+
+  function update(change: Partial<Thread>) {
+    setThreads((list) =>
+      current ? list.map((t) => (t.id === id ? {...t, ...change} : t)) : [{...thread, ...change}, ...list],
+    )
+  }
+  function start() {
+    if (current) select(newThread(threads, itemId))
+  }
+
+  function connect() {
+    let session = sessions.get(id)
+    if (!session) {
+      if (!config) throw Error('Open AI settings first.')
+      const ready = Promise.all([import('./aiChat'), closing.get(id)]).then(([{openChat}]) =>
+        openChat(config, context.text, prefix + id, canManage, {base, itemId}),
+      )
+      // A minimized chat can reopen with other settings while Pi is still loading.
+      session = {scope, ready}
+      sessions.set(id, session)
+    }
+    return session
+  }
+
+  useEffect(() => {
+    if (!active || !loading || !config) return
+    const session = connect()
+    let disposed = false
+    session.ready
+      .then(async (chat) => {
+        // Recheck saved settings when the original model or permissions return.
+        if (disposed) return
+        if (chat.readOnly) await release(id)
+        if (disposed) return
+        update({lines: [...chat.history], readOnly: chat.readOnly, scope: session.scope})
+      })
+      .catch(() => {
+        if (disposed) return
+        sessions.delete(id)
+        update({error: 'Could not open this chat. Try a new chat or check AI settings.', readOnly: true})
+      })
+    return () => {
+      disposed = true
+    }
+  }, [active, id, loading, config, scope, thread.scope])
 
   async function ask(skill?: string) {
     const q = thread.question?.trim()
-    if (!q || !context || loading || stale || requests.has(id)) return
-    const title = thread.title || skill || q.slice(0, 80)
+    if (
+      !q ||
+      !canAsk ||
+      context.descriptionTooLong ||
+      (itemId && !selectedItem) ||
+      loading ||
+      readOnly ||
+      requests.has(id)
+    )
+      return
+    const title = thread.title || skill || questionTitle(q)
+    const updatedAt = Date.now()
     const next = (list: Thread[]) => [
-      {...thread, title, pending: q, question: '', partial: '', error: '', review: undefined, scope},
+      {
+        ...thread,
+        title,
+        updatedAt,
+        pending: q,
+        pendingSource: source,
+        description: undefined,
+        question: '',
+        partial: '',
+        error: '',
+        review: undefined,
+        scope,
+      },
       ...list.filter((t) => t.id !== id),
     ]
     // Reserve the index entry before Pi can persist project data in a separate database.
@@ -239,6 +433,7 @@ export function useThreads(visible: boolean) {
         (changes) => {
           review = planChanges(p, view, context, changes, {selected, slice, expanded, collapsed})
         },
+        source,
       )
       if (review && !controller.signal.aborted) update({review})
     } catch (e) {
@@ -249,7 +444,13 @@ export function useThreads(visible: boolean) {
       update({question: q, error: controller.signal.aborted ? 'Stopped.' : error})
     } finally {
       requests.delete(id)
-      update({pending: '', partial: '', lines: chat && [...chat.history], unread: viewing.current !== id})
+      update({
+        pending: '',
+        pendingSource: undefined,
+        partial: '',
+        lines: chat && [...chat.history],
+        unread: viewing.current !== id,
+      })
     }
   }
 
@@ -257,16 +458,27 @@ export function useThreads(visible: boolean) {
     threads,
     thread,
     context,
+    items,
+    selected,
     selectedItem,
+    subject: itemId ? visibleItem : undefined,
+    active,
+    expanded: entry.expanded,
+    viewport,
+    continueDraft: () => store.continueDraft(thread),
     canComment: p.canUpdate && (selectedItem?.kind === 'Issue' || selectedItem?.kind === 'PullRequest'),
     canManage,
+    includeDescription,
+    canAsk,
+    readOnly,
     stale,
     loading,
     update,
     start,
     select,
-    remove,
-    reset,
+    remove: store.remove,
+    custom: store.custom,
+    saveSkills: store.saveSkills,
     ask,
     stop: () => requests.get(id)?.abort(),
   }

@@ -1,12 +1,15 @@
-import {useLayoutEffect, useRef, useState, type KeyboardEvent} from 'react'
+import {memo, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {Button, CounterLabel, IconButton, ProgressBar, StateLabel, TextInput} from '@primer/react'
 import {
   ArchiveIcon,
+  CommentAiIcon,
+  CommentIcon,
   IssueClosedIcon,
+  IssueOpenedIcon,
   IssueReopenedIcon,
-  LinkExternalIcon,
   LinkIcon,
   LockIcon,
+  MarkGithubIcon,
   PencilIcon,
   PlusIcon,
   RepoIcon,
@@ -16,14 +19,18 @@ import {
 } from '@primer/octicons-react'
 import type {Comment, Item, Link} from './model'
 import {useDesk} from './desk'
+import type {ItemLayer} from './panels'
+import {itemReferences} from './aiReferences'
 import {editContent, editRelationship, getItem} from './actions'
 import {extras} from './githubRead'
 import {comment} from './githubWrite'
 import {humanDate, localId, timestamp, toLink} from './project'
 import {Busy, Face, Failure, ItemIcon, Menu, useResource} from './ui'
 import {FieldCell} from './Cells'
-import {Markdown, MarkdownEditor} from './ProjectPanels'
-import './item-panel.css'
+import {Markdown, MarkdownEditor} from './Markdown'
+import {Sidebar} from './Sidebar'
+import {IssuePeek} from './IssuePeek'
+import {ItemSummary, type SummaryStore} from './ItemSummary'
 
 type SampleItem = Item & {comments?: Comment[]}
 
@@ -40,13 +47,20 @@ function State({item}: {item: Item}) {
   return <StateLabel status={pr ? 'pullOpened' : 'issueOpened'}>Open</StateLabel>
 }
 
-export function ItemPanel({item, close}: {item: Item; close: () => void}) {
+export const ItemPanel = memo(function ItemPanel({
+  entry,
+  summaries,
+}: {
+  entry: ItemLayer
+  summaries: SummaryStore
+}) {
   const {
     p,
     live,
-    modal,
-    picker,
-    commentDraft,
+    panels,
+    closePanel,
+    canAskItem,
+    openAI,
     writing,
     handle,
     commit,
@@ -58,8 +72,16 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
     add,
     setNotice,
   } = useDesk()
+  const {item, comment: request} = entry
+  const active = entry === panels.at(-1)
+  const close = () => leave(() => closePanel(entry.id))
+  const references = useMemo(() => itemReferences(p.items, item.repo?.nameWithOwner), [p.items, item.repo])
   const [editing, setEditing] = useState<{field: 'title' | 'body'; value: string; original: string}>()
-  const [reply, setReply] = useState(commentDraft ?? '')
+  const [commentDraft, setCommentDraft] = useState(request)
+  const [reply, setReply] = useState(request?.text ?? '')
+  const dirty = editing && editing.value !== editing.original
+  const previous = active ? panels.at(-2) : undefined
+  const returningToChat = previous?.kind === 'ai' && previous.itemId === item.id
   const [revision, setRevision] = useState(0)
   const reload = () => setRevision((n) => n + 1)
   const draft = item.kind === 'DraftIssue',
@@ -81,30 +103,41 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
     live && !data ? (item.progress?.completed ?? 0) : children.filter((c) => c.state === 'CLOSED').length
   const otherFields = p.fields.filter(
     (f) =>
-      !['Title', 'Repository', 'Parent issue', 'Sub-issues progress', 'Created', 'Updated', 'Closed'].includes(
-        f.name,
-      ),
+      ![
+        'Title',
+        'Repository',
+        'Parent issue',
+        'Sub-issues progress',
+        'Created',
+        'Updated',
+        'Closed',
+      ].includes(f.name),
   )
-  const exit = useRef<HTMLButtonElement>(null)
   const commentActions = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    // Loading the discussion can push a prefilled comment below the fold.
-    if (commentDraft && reply === commentDraft) commentActions.current?.scrollIntoView({block: 'nearest'})
-  }, [commentDraft, data])
-  useLayoutEffect(() => {
-    const previous = document.activeElement
-    if (!commentDraft) exit.current?.focus({preventScroll: true})
-    return () => {
-      if (previous instanceof HTMLElement) previous.focus({preventScroll: true})
+    if (!request || request === commentDraft) return
+    const apply = () => {
+      setCommentDraft(request)
+      setReply(request.text)
     }
-  }, [])
-
+    if (reply.trim() && reply !== request.text) {
+      prompt({
+        title: 'Discard changes?',
+        label: 'Discard changes',
+        danger: true,
+        text: 'Your unsaved comment will be replaced.',
+        accept: apply,
+      })
+    } else apply()
+  }, [request])
   useLayoutEffect(() => {
-    if (!picker && !modal && document.activeElement === document.body) exit.current?.focus({preventScroll: true})
-  })
+    // Loading the discussion can push a prefilled comment below the fold.
+    if (active && commentDraft && reply === commentDraft.text)
+      commentActions.current?.scrollIntoView({block: 'nearest'})
+  }, [commentDraft, data])
 
   function leave(action: () => void) {
-    if (reply.trim() || (editing && editing.value !== editing.original)) {
+    if (dirty || reply.trim()) {
       prompt({
         title: 'Discard changes?',
         label: 'Discard changes',
@@ -114,45 +147,20 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
       })
     } else action()
   }
-  function keyboard(e: KeyboardEvent<HTMLElement>) {
-    if (
-      modal ||
-      picker ||
-      e.defaultPrevented ||
-      !e.currentTarget.contains(e.target as Node) ||
-      e.nativeEvent.isComposing
-    )
-      return
-    if (e.key === 'Escape') {
-      e.stopPropagation()
-      e.preventDefault()
-      if (!editing) leave(close)
-      else if (editing.value === editing.original) setEditing(undefined)
-      else
-        prompt({
-          title: 'Discard this edit?',
-          label: 'Discard edit',
-          danger: true,
-          accept: () => setEditing(undefined),
-        })
-    } else if (e.key === 'Tab') {
-      const focusable = Array.from(
-        e.currentTarget.querySelectorAll<HTMLElement>(
-          'button:enabled, a[href], input:enabled, textarea:enabled, select:enabled, [tabindex="0"]',
-        ),
-      ).filter((node) => node.tabIndex >= 0 && node.offsetParent)
-      const first = focusable[0],
-        last = focusable.at(-1)
-      if ((e.shiftKey && e.target === first) || (!e.shiftKey && e.target === last)) {
-        e.preventDefault()
-        const next = e.shiftKey ? last : first
-        next?.focus()
-      }
-    }
+  function escape() {
+    if (!editing) close()
+    else if (editing.value === editing.original) setEditing(undefined)
+    else
+      prompt({
+        title: 'Discard this edit?',
+        label: 'Discard edit',
+        danger: true,
+        accept: () => setEditing(undefined),
+      })
   }
   function open(link: Link) {
     const target = p.items.find((i) => i.contentId === link.id)
-    if (target) leave(() => openItem(target))
+    if (target) openItem(target)
     else if (link.url) openGitHub(link.url)
   }
   function unlink(child: Link) {
@@ -196,7 +204,12 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
           if (remote) await comment(current, reply)
           else {
             current.comments ??= []
-            current.comments.push({id: localId(), author: p.viewer.login, createdAt: timestamp(), body: reply})
+            current.comments.push({
+              id: localId(),
+              author: p.viewer.login,
+              createdAt: timestamp(),
+              body: reply,
+            })
           }
           current.updatedAt = timestamp()
         }),
@@ -215,7 +228,9 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
         size="small"
         variant="primary"
         disabled={
-          !editable || editing.value === editing.original || (editing.field === 'title' && !editing.value.trim())
+          !editable ||
+          editing.value === editing.original ||
+          (editing.field === 'title' && !editing.value.trim())
         }
         onClick={save}
       >
@@ -235,25 +250,45 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
     })
   }
   return (
-    <div
-      className="item-shade"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !modal && !picker) leave(close)
-      }}
-    >
-      <aside className="item-panel" role="dialog" aria-modal="true" aria-label={title} onKeyDown={keyboard}>
-        <div className="detail-header">
-          {draft ? <ItemIcon item={item} /> : item.repo?.isPrivate ? <LockIcon /> : <RepoIcon />}
-          <strong className="grow truncate">{item.repo?.nameWithOwner ?? 'Draft issue'}</strong>
+    <Sidebar
+      entry={entry}
+      label={title}
+      close={close}
+      escape={escape}
+      icon={draft ? <ItemIcon item={item} /> : item.repo?.isPrivate ? <LockIcon /> : <RepoIcon />}
+      header={
+        <>
+          <strong className="grow panel-title">
+            <span className="truncate">{item.repo?.nameWithOwner ?? 'Draft issue'}</span>
+            {item.number && <span className="muted">#{item.number}</span>}
+          </strong>
           {item.archived && (
             <StateLabel size="small" status="archived">
               Archived
             </StateLabel>
           )}
+          {canAskItem(item) && !returningToChat && (
+            <IconButton
+              className="detail-ask"
+              aria-label="Ask AI"
+              description="Ask AI about this item"
+              aria-keyshortcuts="Meta+J Control+J"
+              keybindingHint="Mod+J"
+              size="small"
+              variant="invisible"
+              icon={CommentAiIcon}
+              onClick={() => openAI()}
+            />
+          )}
           {item.url && (
-            <Button size="small" trailingVisual={LinkExternalIcon} onClick={() => openGitHub(item.url!)}>
-              View on GitHub
-            </Button>
+            <IconButton
+              className="detail-github"
+              size="small"
+              variant="invisible"
+              icon={MarkGithubIcon}
+              onClick={() => openGitHub(item.url!)}
+              aria-label="View on GitHub"
+            />
           )}
           {canWrite && (
             <Menu
@@ -275,258 +310,267 @@ export function ItemPanel({item, close}: {item: Item; close: () => void}) {
               ]}
             />
           )}
-          <IconButton
-            ref={exit}
-            aria-label="Close item panel"
-            variant="invisible"
-            icon={XIcon}
-            onClick={() => leave(close)}
-          />
-        </div>
-        <div className="detail-scroll">
-          {item.parent && (
-            <button className="plain detail-parent truncate" onClick={() => open(item.parent!)}>
-              Parent · {item.parent.title} #{item.parent.number}
-            </button>
-          )}
-          <div className="detail-heading">
-            {editing?.field === 'title' ? (
-              <>
-                <TextInput
-                  block
-                  autoFocus
-                  aria-label="Item title"
-                  value={editing.value}
-                  disabled={writing}
-                  onChange={(e) => setEditing({...editing, value: e.target.value})}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && editing.value.trim() && editable) save()
-                  }}
+        </>
+      }
+    >
+      <div className="detail-scroll">
+        {item.parent && (
+          <button className="plain detail-parent truncate" onClick={() => open(item.parent!)}>
+            Parent · {item.parent.title} #{item.parent.number}
+          </button>
+        )}
+        <div className="detail-heading">
+          {editing?.field === 'title' ? (
+            <>
+              <TextInput
+                block
+                autoFocus
+                aria-label="Item title"
+                value={editing.value}
+                disabled={writing}
+                onChange={(e) => setEditing({...editing, value: e.target.value})}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && editing.value.trim() && editable)
+                    save()
+                }}
+              />
+              {actions}
+            </>
+          ) : (
+            <>
+              <h2 className="grow">
+                {item.title}
+                {item.number && <span className="muted"> #{item.number}</span>}
+              </h2>
+              {canEdit && (
+                <IconButton
+                  size="small"
+                  variant="invisible"
+                  className="contextEdit"
+                  aria-label="Edit title"
+                  icon={PencilIcon}
+                  disabled={writing || !!editing}
+                  onClick={() => edit('title')}
                 />
-                {actions}
-              </>
+              )}
+            </>
+          )}
+        </div>
+        <div className="detail-meta muted">
+          <State item={item} />
+          <span>
+            {item.author && <strong>{item.author} </strong>}
+            {draft ? 'created' : 'opened'} on {humanDate(item.createdAt)}
+          </span>
+        </div>
+        <div className="detail-columns">
+          <div className="detail-thread">
+            {item.body.trim() && (
+              <ItemSummary item={item} active={active} store={summaries} references={references} />
+            )}
+            <article className="detail-post">
+              {editing?.field !== 'body' && (
+                <div className="detail-toolbar">
+                  <strong>Description</strong>
+                  {canEdit && (
+                    <IconButton
+                      className="contextEdit"
+                      aria-label="Edit description"
+                      icon={PencilIcon}
+                      variant="invisible"
+                      size="small"
+                      disabled={writing || !!editing}
+                      onClick={() => edit('body')}
+                    />
+                  )}
+                </div>
+              )}
+              {editing?.field === 'body' ? (
+                <div className="detail-editor">
+                  <MarkdownEditor
+                    label="Edit description"
+                    autoFocus
+                    disabled={writing}
+                    value={editing.value}
+                    change={(value) => setEditing({...editing, value})}
+                  />
+                  <div className="formActions">{actions}</div>
+                </div>
+              ) : (
+                <div className="detail-content">
+                  <Markdown references={references}>{item.body || '_No description provided._'}</Markdown>
+                </div>
+              )}
+            </article>
+            {issue && (canManageChildren || total > 0) && (
+              <section className="detail-children">
+                <div className="detail-row">
+                  <h3 className={total ? undefined : 'grow'}>Sub-issues</h3>
+                  {total > 0 && (
+                    <>
+                      <span className="muted">
+                        {completed} / {total}
+                      </span>
+                      <ProgressBar
+                        className="grow"
+                        barSize="small"
+                        aria-label="Sub-issues completed"
+                        progress={(100 * completed) / total}
+                      />
+                    </>
+                  )}
+                  {canManageChildren && (
+                    <>
+                      <IconButton
+                        size="small"
+                        variant="invisible"
+                        aria-label="Create sub-issue"
+                        icon={PlusIcon}
+                        disabled={writing}
+                        onClick={() => add({parent: item, mode: 'child'})}
+                      />
+                      <IconButton
+                        size="small"
+                        variant="invisible"
+                        aria-label="Add existing"
+                        description="Add an existing issue as a sub-issue"
+                        icon={LinkIcon}
+                        disabled={writing}
+                        onClick={() => add({parent: item, mode: 'existing'})}
+                      />
+                    </>
+                  )}
+                </div>
+                {children.map((child) => (
+                  <div className="detail-row" key={child.id}>
+                    <ItemIcon item={{kind: 'Issue', state: child.state}} />
+                    <button
+                      className="plain grow detail-link truncate"
+                      title={child.title}
+                      onClick={() => open(child)}
+                    >
+                      {child.title} <span className="muted">#{child.number}</span>
+                    </button>
+                    {canManageChildren && (
+                      <IconButton
+                        size="small"
+                        variant="invisible"
+                        aria-label={'Remove sub-issue ' + child.title}
+                        disabled={writing}
+                        icon={XIcon}
+                        onClick={() => unlink(child)}
+                      />
+                    )}
+                  </div>
+                ))}
+              </section>
+            )}
+            {draft ? (
+              canWrite && (
+                <div className="detail-row">
+                  <Button
+                    variant="primary"
+                    leadingVisual={IssueOpenedIcon}
+                    disabled={writing || !!editing}
+                    onClick={() => setModal({type: 'convert', item})}
+                  >
+                    Convert to issue
+                  </Button>
+                </div>
+              )
             ) : (
               <>
-                <h2 className="grow">
-                  {item.title}
-                  {item.number && <span className="muted"> #{item.number}</span>}
-                </h2>
-                {canEdit && (
-                  <Button
-                    size="small"
-                    aria-label="Edit title"
-                    disabled={writing || !!editing}
-                    onClick={() => edit('title')}
-                  >
-                    Edit
-                  </Button>
+                <div className="detail-row">
+                  <h3>Discussion</h3>
+                  <CounterLabel>{comments.length}</CounterLabel>
+                  <span className="grow" />
+                  {live && (
+                    <IconButton
+                      size="small"
+                      variant="invisible"
+                      aria-label="Refresh discussion"
+                      icon={SyncIcon}
+                      onClick={reload}
+                    />
+                  )}
+                </div>
+                {error ? (
+                  <Failure text={error} />
+                ) : live && !data ? (
+                  <Busy text="Loading discussion…" />
+                ) : (
+                  !comments.length && <span className="muted">No comments yet.</span>
+                )}
+                {comments.map((c) => (
+                  <article className="detail-post" key={c.id}>
+                    <div className="detail-toolbar">
+                      <div className="inline">
+                        <Face who={{id: c.author, login: c.author, avatarUrl: c.avatarUrl}} />
+                        <strong>{c.author}</strong>
+                        <span className="muted">on {humanDate(c.createdAt)}</span>
+                      </div>
+                      {c.url && (
+                        <IconButton
+                          icon={MarkGithubIcon}
+                          aria-label="Open comment on GitHub"
+                          variant="invisible"
+                          size="small"
+                          onClick={() => openGitHub(c.url!)}
+                        />
+                      )}
+                    </div>
+                    <div className="detail-content">
+                      <Markdown references={references}>{c.body}</Markdown>
+                    </div>
+                  </article>
+                ))}
+                {canWrite && (
+                  <>
+                    <MarkdownEditor
+                      key={commentDraft?.key}
+                      label="Add a comment"
+                      value={reply}
+                      change={setReply}
+                      autoFocus={!!commentDraft}
+                      rows={4}
+                      disabled={writing}
+                    />
+                    <div className="formActions" ref={commentActions}>
+                      {canChangeState && (
+                        <Button
+                          disabled={writing}
+                          leadingVisual={closed ? IssueReopenedIcon : IssueClosedIcon}
+                          onClick={changeState}
+                        >
+                          {stateAction}
+                        </Button>
+                      )}
+                      <Button
+                        variant="primary"
+                        leadingVisual={CommentIcon}
+                        disabled={writing || !reply.trim()}
+                        onClick={post}
+                      >
+                        Comment
+                      </Button>
+                    </div>
+                  </>
                 )}
               </>
             )}
           </div>
-          <div className="detail-meta muted">
-            <State item={item} />
-            <span>
-              {item.author && <strong>{item.author} </strong>}
-              {draft ? 'created' : 'opened'} on {humanDate(item.createdAt)}
-            </span>
-          </div>
-          <div className="detail-columns">
-            <div className="detail-thread">
-              <article className="detail-post">
-                {editing?.field !== 'body' && (
-                  <div className="detail-toolbar">
-                    <strong>Description</strong>
-                    {canEdit && (
-                      <IconButton
-                        aria-label="Edit description"
-                        icon={PencilIcon}
-                        variant="invisible"
-                        size="small"
-                        disabled={writing || !!editing}
-                        onClick={() => edit('body')}
-                      />
-                    )}
-                  </div>
-                )}
-                {editing?.field === 'body' ? (
-                  <div className="detail-editor">
-                    <MarkdownEditor
-                      label="Edit description"
-                      autoFocus
-                      disabled={writing}
-                      value={editing.value}
-                      change={(value) => setEditing({...editing, value})}
-                    />
-                    <div className="formActions">{actions}</div>
-                  </div>
-                ) : (
-                  <div className="detail-content">
-                    <Markdown>{item.body || '_No description provided._'}</Markdown>
-                  </div>
-                )}
-              </article>
-              {issue && (canManageChildren || total > 0) && (
-                <section className="detail-children">
-                  <div className="detail-row">
-                    <h3>Sub-issues</h3>
-                    {total > 0 && (
-                      <>
-                        <span className="muted">
-                          {completed} / {total}
-                        </span>
-                        <ProgressBar
-                          className="grow"
-                          barSize="small"
-                          aria-label="Sub-issues completed"
-                          progress={(100 * completed) / total}
-                        />
-                      </>
-                    )}
-                  </div>
-                  {children.map((child) => (
-                    <div className="detail-row" key={child.id}>
-                      <ItemIcon item={{kind: 'Issue', state: child.state}} />
-                      <button
-                        className="plain grow detail-link truncate"
-                        title={child.title}
-                        onClick={() => open(child)}
-                      >
-                        {child.title} <span className="muted">#{child.number}</span>
-                      </button>
-                      {canManageChildren && (
-                        <IconButton
-                          size="small"
-                          variant="invisible"
-                          aria-label={'Remove sub-issue ' + child.title}
-                          disabled={writing}
-                          icon={XIcon}
-                          onClick={() => unlink(child)}
-                        />
-                      )}
-                    </div>
-                  ))}
-                  {canManageChildren && (
-                    <div className="detail-row">
-                      <Button
-                        size="small"
-                        leadingVisual={PlusIcon}
-                        disabled={writing}
-                        onClick={() => add({parent: item, mode: 'child'})}
-                      >
-                        Create sub-issue
-                      </Button>
-                      <Button
-                        size="small"
-                        leadingVisual={LinkIcon}
-                        disabled={writing}
-                        onClick={() => add({parent: item, mode: 'existing'})}
-                      >
-                        Add existing
-                      </Button>
-                    </div>
-                  )}
-                </section>
-              )}
-              {draft ? (
-                canWrite && (
-                  <div className="detail-row">
-                    <Button
-                      variant="primary"
-                      disabled={writing || !!editing}
-                      onClick={() => setModal({type: 'convert', item})}
-                    >
-                      Convert to issue
-                    </Button>
-                  </div>
-                )
-              ) : (
-                <>
-                  <div className="detail-row">
-                    <h3>Discussion</h3>
-                    <CounterLabel>{comments.length}</CounterLabel>
-                    <span className="grow" />
-                    {live && (
-                      <IconButton
-                        size="small"
-                        variant="invisible"
-                        aria-label="Refresh discussion"
-                        icon={SyncIcon}
-                        onClick={reload}
-                      />
-                    )}
-                  </div>
-                  {error ? (
-                    <Failure text={error} />
-                  ) : live && !data ? (
-                    <Busy text="Loading discussion…" />
-                  ) : (
-                    !comments.length && <span className="muted">No comments yet.</span>
-                  )}
-                  {comments.map((c) => (
-                    <article className="detail-post" key={c.id}>
-                      <div className="detail-toolbar">
-                        <div className="inline">
-                          <Face who={{id: c.author, login: c.author, avatarUrl: c.avatarUrl}} />
-                          <strong>{c.author}</strong>
-                          <span className="muted">on {humanDate(c.createdAt)}</span>
-                        </div>
-                        {c.url && (
-                          <IconButton
-                            icon={LinkExternalIcon}
-                            aria-label="Open comment on GitHub"
-                            variant="invisible"
-                            size="small"
-                            onClick={() => openGitHub(c.url!)}
-                          />
-                        )}
-                      </div>
-                      <div className="detail-content">
-                        <Markdown>{c.body}</Markdown>
-                      </div>
-                    </article>
-                  ))}
-                  {canWrite && (
-                    <>
-                      <MarkdownEditor
-                        label="Add a comment"
-                        value={reply}
-                        change={setReply}
-                        autoFocus={!!commentDraft}
-                        rows={4}
-                        disabled={writing}
-                      />
-                      <div className="formActions" ref={commentActions}>
-                        {canChangeState && (
-                          <Button
-                            disabled={writing}
-                            leadingVisual={closed ? IssueReopenedIcon : IssueClosedIcon}
-                            onClick={changeState}
-                          >
-                            {stateAction}
-                          </Button>
-                        )}
-                        <Button variant="primary" disabled={writing || !reply.trim()} onClick={post}>
-                          Comment
-                        </Button>
-                      </div>
-                    </>
-                  )}
-                </>
-              )}
-            </div>
-            <div className="detail-properties">
-              {otherFields.map((field) => (
-                <div key={field.id} className="detail-field">
-                  <h3>{field.name}</h3>
-                  <FieldCell field={field} item={item} sidebar />
-                </div>
-              ))}
-              <div className="detail-field muted">Updated {humanDate(item.updatedAt)}</div>
-            </div>
+          <div className="detail-properties">
+            {otherFields.map((field) => (
+              <div key={field.id} className="detail-field">
+                <h3>{field.name}</h3>
+                <FieldCell field={field} item={item} sidebar />
+              </div>
+            ))}
+            <div className="detail-field muted">Updated {humanDate(item.updatedAt)}</div>
           </div>
         </div>
-      </aside>
-    </div>
+      </div>
+      {active && <IssuePeek allowQuote={false} />}
+    </Sidebar>
   )
-}
+})

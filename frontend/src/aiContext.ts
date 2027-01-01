@@ -3,6 +3,31 @@ import type {Field, Item, Project, View} from './model'
 import {columnField} from './project'
 import {day, range, roadmapDates, type Dates} from './roadmapDates'
 
+export const summaryLimit = 24_000
+
+export function summaryDescription(body: string) {
+  return body.slice(0, summaryLimit).replace(/[\uD800-\uDBFF]$/, '')
+}
+
+export type ChatSource = {
+  viewId: string
+  viewName: string
+  itemIds: string[]
+  text: string
+  selected?: string
+}
+
+export function sameSource(previous: ChatSource | undefined, next: ChatSource) {
+  return (
+    !!previous &&
+    previous.viewId === next.viewId &&
+    previous.selected === next.selected &&
+    previous.text === next.text &&
+    previous.itemIds.length === next.itemIds.length &&
+    previous.itemIds.every((id, i) => id === next.itemIds[i])
+  )
+}
+
 function fieldValue(item: Item, field: Field, view: View) {
   // Match ItemLink labels. The repository in a link URL may be outside the selection.
   if (field.name === 'Linked pull requests') return item.linked.map((link) => '#' + link.number).join(', ')
@@ -40,7 +65,7 @@ function itemSummary(
     )
     dates = {start, end}
   }
-  return JSON.stringify({row, tableRows, repo, number, kind, state, title, fields: values, dates})
+  return {row, tableRows, repo, number, kind, state, title, fields: values, dates}
 }
 
 function editScope(visible: Field[]) {
@@ -69,11 +94,12 @@ export function buildAIContext(
   project: Project,
   view: View,
   items: Item[],
-  selected: string[],
+  selected: string[] | {itemId: string; includeDescription?: boolean},
   tools = true,
   tableOrder?: string[],
 ) {
-  const selection = new Set(selected)
+  const selection = new Set(Array.isArray(selected) ? selected : [selected.itemId])
+  const includeDescription = !Array.isArray(selected) && selected.includeDescription
   const board = view.layout === 'BOARD_LAYOUT'
   const column = board ? columnField(project, view) : undefined
   const rows = items.filter((item) => {
@@ -106,11 +132,18 @@ export function buildAIContext(
     for (const [i, id] of tableOrder.entries()) (positions[id] ??= []).push(i + 1)
   }
   const itemIds: string[] = []
+  let descriptionTooLong = false
   for (const item of rows) {
-    const line = '\n' + itemSummary(item, itemIds.length + 1, shown, view, axes, positions[item.id])
+    const summary = itemSummary(item, itemIds.length + 1, shown, view, axes, positions[item.id])
+    let line = '\n' + JSON.stringify(summary)
+    if (includeDescription && item.body) {
+      const full = '\n' + JSON.stringify({...summary, description: item.body})
+      if (text.length + full.length <= 24_000) line = full
+      else descriptionTooLong = true
+    }
     if (text.length + line.length > 24_000) break
     text += line
     itemIds.push(item.id)
   }
-  return {text, count: itemIds.length, total: rows.length, itemIds, fields, positions}
+  return {text, count: itemIds.length, total: rows.length, itemIds, fields, positions, descriptionTooLong}
 }
