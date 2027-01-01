@@ -25,6 +25,8 @@ import {sameSource, summaryDescription, type ChatSource} from './aiContext'
 import {chatRequest, type AISettings} from './aiSettings'
 import {ghpmCommand} from './ghpm'
 import {ghpmInstructions} from './ghpmInstructions'
+import {keyFor} from './project'
+import {projectRun, readTools, type ProjectRequest, type ProjectRun} from './projectTools'
 
 const proposed = 'Submitted one batch for review. Only the user can apply it.'
 function proposalLine(message: Message | undefined, source?: ChatSource): ChatLine {
@@ -32,9 +34,8 @@ function proposalLine(message: Message | undefined, source?: ChatSource): ChatLi
   return {role: 'proposal', text: text || 'Proposed project changes.', source}
 }
 // Tool calls can only stage typed data. Only the review dialog can run a project edit.
-function projectTools(stage: (changes: ProjectChanges) => void, snapshot: () => string, enabled: boolean) {
-  let multiple = false
-  const change = defineTool({
+function proposalTool(stage: (changes: ProjectChanges) => boolean) {
+  return defineTool({
     name: 'propose_project_changes',
     description:
       'Propose one batch of updates and new project drafts for review. Use [] for unused lists. Never writes directly.',
@@ -44,9 +45,10 @@ function projectTools(stage: (changes: ProjectChanges) => void, snapshot: () => 
         obj({
           row: int({
             minimum: 1,
-            description: 'Internal row of the record matched by tableRows or issue number.',
+            description:
+              'Use row from this question’s search or detail result, or from the supplied rows in focused mode.',
           }),
-          field: str({minLength: 1, description: 'Exact editableFields name.'}),
+          field: str({minLength: 1, description: 'Exact editable project field name.'}),
           value: str({minLength: 1, description: 'Exact option name, YYYY-MM-DD or number as text.'}),
         }),
         {maxItems: 20},
@@ -56,39 +58,35 @@ function projectTools(stage: (changes: ProjectChanges) => void, snapshot: () => 
       }),
     }),
     execute: async (changes) => {
-      if (multiple) throw Error('Submit a single batch. No changes were staged.')
-      stage(changes)
-      return {output: [{type: 'text', text: proposed}], control: {terminate: true}}
+      const accepted = stage(changes)
+      const text = accepted ? proposed : 'Project Desk rejected this batch. No changes were staged.'
+      return {output: [{type: 'text', text}], isError: !accepted, control: {terminate: true}}
     },
-  })
-  return defineExtension({
-    name: 'github-projects',
-    tools: enabled ? [change] : [],
-    hooks: [
-      hook(GenerationTask, {
-        beforeRequest({messages}) {
-          return {messages: currentMessages(messages, snapshot())}
-        },
-        afterResponse(message) {
-          multiple = message.content.filter((part) => part.type === 'toolCall').length > 1
-        },
-      }),
-    ],
   })
 }
 
 // The conversation belongs to one project or item. Each turn has its own view.
 type Subject = {base: string; itemId?: string}
-export type ChatLine = {role: 'user' | 'assistant' | 'proposal'; text: string; source?: ChatSource}
+export type ChatLine = {
+  role: 'user' | 'assistant' | 'proposal'
+  text: string
+  source?: ChatSource
+  activity?: string[]
+}
+function withActivity(line: ChatLine, activity?: string[]): ChatLine {
+  return activity?.length ? {...line, activity} : line
+}
 export type AIChat = {
   history: ChatLine[]
   readOnly: boolean
+  canManage: boolean
   ask: (
     question: string,
     partial: (text: string) => void,
     signal: AbortSignal,
-    validate?: (changes: ProjectChanges) => void,
+    validate?: (changes: ProjectChanges, scope?: ProjectRun['scope']) => void,
     source?: ChatSource,
+    project?: ProjectRequest,
   ) => Promise<ProjectChanges | undefined>
   close: () => Promise<void>
 }
@@ -109,25 +107,27 @@ function isProposal(message?: Message) {
   return message?.role === 'toolResult' && !message.isError && textOf(message.content) === proposed
 }
 
-// Pi retains the transcript. Only the snapshot for this send (including a retry)
-// is model input. Old tool arguments can refer to completely different rows.
-function currentMessages(messages: readonly Message[], snapshot: string) {
+// Retain conversational text. Earlier tool arguments, results and row handles
+// do not belong to the next question, even when retrying an interrupted run.
+function currentMessages(messages: readonly Message[], snapshot: string, projectWide: boolean) {
   const result: Message[] = []
-  let first = true
+  const attach = projectWide
+    ? messages.map((m) => m.role).lastIndexOf('user')
+    : messages.findIndex((m) => m.role === 'user')
   for (const [i, message] of messages.entries()) {
     if (message.role === 'system') result.push(message)
     if (message.role === 'user') {
       const text = questionText(message.content)
       result.push({
         ...message,
-        content: first
-          ? [
-              {type: 'text', text: snapshot},
-              {type: 'text', text},
-            ]
-          : text,
+        content:
+          i === attach
+            ? [
+                {type: 'text', text: snapshot},
+                {type: 'text', text},
+              ]
+            : text,
       })
-      first = false
     }
     if (message.role === 'assistant') {
       const body = textOf(message.content)
@@ -146,7 +146,7 @@ function currentMessages(messages: readonly Message[], snapshot: string) {
 // Keep the original viewer, endpoint, model and permission checks on upgrade.
 function legacySource(
   data: unknown,
-  identity: unknown[],
+  scope: string,
   subject: Subject,
   message: Extract<Message, {role: 'user'}>,
 ): ChatSource | undefined {
@@ -164,11 +164,29 @@ function legacySource(
       return
     if (subject.itemId && (itemIds.length !== 1 || itemIds[0] !== subject.itemId)) return
     saved[3] = subject
-    if (JSON.stringify(saved) !== JSON.stringify(identity)) return
+    if (JSON.stringify(saved) !== scope) return
     const text = message.content[0].text
     return {text, viewId, viewName: JSON.parse(text.split('\n', 1)[0]).view, itemIds}
   } catch {
     return
+  }
+}
+
+// v0.3 allowed a focused chat on a folded child but recorded it without edit
+// permission. A table item with no row position was hidden under its parent.
+function collapsedItem(source: ChatSource, id: string) {
+  if (
+    source.offscreen !== undefined ||
+    source.selected !== id ||
+    source.itemIds.length !== 1 ||
+    source.itemIds[0] !== id
+  )
+    return false
+  try {
+    const [header, item] = source.text.split('\n')
+    return JSON.parse(header).layout === 'TABLE_LAYOUT' && JSON.parse(item).tableRows === undefined
+  } catch {
+    return false
   }
 }
 
@@ -307,17 +325,43 @@ export async function openChat(
   const provider = profile.provider
 
   const registry = createRegistry()
-  let stage: ((changes: ProjectChanges) => void) | undefined
+  let stage: ((changes: ProjectChanges) => boolean) | undefined
   let currentSnapshot = snapshot
+  let active: ProjectRun | undefined
+  let boundary: number | undefined
+  let multiple = false
+  let reads = 0
+  const lookup = readTools((standalone) => {
+    if (!active) throw Error('Project search is unavailable in this scope.')
+    active.signal.throwIfAborted()
+    if (standalone && multiple) throw Error('Call this tool on its own.')
+    if (++reads > 16) throw Error('Read limit reached. Answer from the available evidence.')
+    return active
+  })
+  const change = proposalTool((changes) => {
+    if (!stage) throw Error('There is no active request for this change.')
+    if (multiple) throw Error('Submit one batch in a separate turn. No changes were staged.')
+    return stage(changes)
+  })
   registry.install(
-    projectTools(
-      (changes) => {
-        if (!stage) throw Error('There is no active request for this change.')
-        stage(changes)
-      },
-      () => currentSnapshot,
-      canManage,
-    ),
+    defineExtension({
+      name: 'github-projects',
+      tools: [...lookup, change],
+      hooks: [
+        hook(GenerationTask, {
+          beforeRequest({messages}) {
+            // Replay earlier questions as prose. Preserve every call/result pair
+            // from this run so Pi can inspect evidence and decide its next step.
+            boundary ??= messages.length
+            const prior = currentMessages(messages.slice(0, boundary), currentSnapshot, !!active)
+            return {messages: [...prior, ...messages.slice(boundary)]}
+          },
+          afterResponse(message) {
+            multiple = message.content.filter((part) => part.type === 'toolCall').length > 1
+          },
+        }),
+      ],
+    }),
   )
   const storage = keepChat ? await IndexedDbStorage.open(database) : new MemoryStorage()
   const harness = await Harness.open(
@@ -337,18 +381,33 @@ export async function openChat(
     const root = await harness.root(ctx)
     const {entries} = await root.context(ctx)
     // Scope metadata stays in Pi's local entry, outside the provider messages.
-    const identity = [baseURL, model, canManage, selection]
-    if (provider !== 'project-desk') identity.push(provider)
-    const scope = JSON.stringify(identity)
+    const identity = (edit: boolean) =>
+      JSON.stringify([baseURL, model, edit, selection, ...(provider === 'project-desk' ? [] : [provider])])
+    let scope = identity(canManage)
     // Opening a saved conversation must never restart an interrupted request.
     let readOnly = keepChat && (await harness.inspect(ctx)).submissions.length > 0
     const history: ChatLine[] = []
     let source: ChatSource | undefined
+    let activity: string[] = []
     for (const [index, entry] of entries.entries()) {
       const message = entry.model?.[0]
       if (entry.kind === 'desk.view' || entry.kind === 'desk.question') {
+        activity = []
         const meta = entry.data as {scope: string; source: ChatSource} | string | null
         if (meta && typeof meta === 'object') {
+          if (
+            !history.length &&
+            !source &&
+            canManage &&
+            typeof selection !== 'string' &&
+            selection.itemId &&
+            meta.scope === identity(false) &&
+            collapsedItem(meta.source, selection.itemId)
+          ) {
+            // Retain the narrower scope even after the parent is expanded.
+            canManage = false
+            scope = meta.scope
+          }
           if (meta.scope !== scope) readOnly = true
           source = meta.source
           if (entry.kind === 'desk.view' && history.at(-1)?.role === 'user') history.at(-1)!.source = source
@@ -363,7 +422,7 @@ export async function openChat(
             )
               readOnly = true
           } else {
-            source = legacySource(meta, identity, selection, message)
+            source = legacySource(meta, scope, selection, message)
             if (!source) readOnly = true
           }
         }
@@ -374,30 +433,59 @@ export async function openChat(
       }
       if (message?.role === 'assistant' && message.stopReason === 'stop') {
         const text = textOf(message.content)
-        if (text) history.push({role: 'assistant', text, source})
+        if (text) history.push(withActivity({role: 'assistant', text, source}, activity))
       }
-      if (isProposal(message)) history.push(proposalLine(entries[index - 1]?.model?.[0], source))
+      if (message?.role === 'toolResult' && typeof message.details === 'string')
+        activity.push(message.details)
+      if (isProposal(message))
+        history.push(withActivity(proposalLine(entries[index - 1]?.model?.[0], source), activity))
     }
 
-    const ask: AIChat['ask'] = async (question, partial, signal, validate, turn) => {
+    const ask: AIChat['ask'] = async (question, partial, signal, validate, turn, project) => {
+      signal.throwIfAborted()
       if (readOnly) throw Error('Start a new chat to use the current AI settings.')
       if (
         typeof selection !== 'string' &&
         (!turn || (selection.itemId && (turn.itemIds.length !== 1 || turn.itemIds[0] !== selection.itemId)))
       )
         throw Error('Select the original item for this chat.')
+      if (
+        !!turn?.projectWide !== !!project ||
+        (project &&
+          (!settings.tools ||
+            typeof selection === 'string' ||
+            selection.itemId ||
+            selection.base !== keyFor(project.project) ||
+            turn?.selected ||
+            turn?.itemIds.length ||
+            (canManage && !project.project.canUpdate)))
+      )
+        throw Error('Check the project and sharing scope before asking.')
       currentSnapshot = turn?.text ?? snapshot
+      active = project && projectRun(project, signal)
+      boundary = undefined
+      reads = 0
       const command = ghpmCommand(question)
       const guide = command ? '\n' + ghpmInstructions(command) : ''
+      const tools = [
+        ...lookup.filter((t) => {
+          if (!project) return false
+          if (t.name === 'refresh_project') return project.live && project.refresh
+          if (t.name === 'read_project_text' || t.name === 'search_project_descriptions')
+            return project.readText
+          return true
+        }),
+        ...(settings.tools && canManage && !turn?.offscreen && !command ? [change] : []),
+      ]
       // Keep relative dates current without invalidating yesterday's saved conversation.
       const now = new Date()
       const day = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
       await root.configure(
         {
           instructions: `${instructions}${guide}\nToday is ${day} in the user's time zone.`,
-          tools: command ? [] : null,
+          tools,
           model: {provider, modelId: model},
-          maxTurns: 1,
+          maxTurns: project ? 8 : 1,
         },
         ctx,
       )
@@ -406,12 +494,16 @@ export async function openChat(
       let rejection: unknown
       stage = (changes) => {
         try {
-          validate?.(changes)
+          signal.throwIfAborted()
+          if (proposal || rejection) throw Error('Only one batch can be proposed.')
+          if (active && !validate) throw Error('Project changes require review.')
+          validate?.(changes, active?.scope)
           proposal = changes
+          return true
         } catch (error) {
           // Keep local validation details out of the provider's tool transcript.
           rejection = error
-          throw Error('Project Desk rejected the batch. No changes were staged.')
+          return false
         }
       }
       const watch = await root.watch(ctx)
@@ -428,7 +520,7 @@ export async function openChat(
         signal.throwIfAborted()
         const retry = history.at(-1)?.role === 'user' && history.at(-1)?.text === question
         // Store the preview once per change. A retry reuses its original question.
-        const meta = turn && !sameSource(source, turn) ? {scope, source: turn} : null
+        const meta = turn && (!sameSource(source, turn) || (retry && active)) ? {scope, source: turn} : null
         if (retry && meta) {
           const edit = await root.submit({type: 'write', entry: {kind: 'desk.view', data: meta}}, ctx)
           await edit.wait(ctx)
@@ -457,12 +549,14 @@ export async function openChat(
         const done = await submission.wait(ctx)
         signal.throwIfAborted()
         if (rejection) throw rejection
+        if (done.status === 'unanswered' && done.reason === 'turn_limit' && active)
+          throw Error('Project search reached its step limit. Try a more specific question.')
         if (done.status === 'unanswered' && done.reason === 'turn_limit')
           throw Error('The model proposed an invalid change. Ask for one batch using the available fields.')
         if (done.status !== 'done' || done.type === 'write') throw Error(requestError(status))
         const {entries} = await root.context(ctx)
         if (proposal) {
-          history.push(proposalLine(entries.at(-2)?.model?.[0], source))
+          history.push(withActivity(proposalLine(entries.at(-2)?.model?.[0], source), active?.activity))
           return proposal
         }
         const entry = entries.find((e) => e.id === done.answer)
@@ -480,7 +574,7 @@ export async function openChat(
             throw Error('The answer was cut off. Try a more specific question.')
           throw Error(requestError(status))
         }
-        history.push({role: 'assistant', text, source})
+        history.push(withActivity({role: 'assistant', text, source}, active?.activity))
         return undefined
       } finally {
         signal.removeEventListener('abort', stop)
@@ -491,9 +585,11 @@ export async function openChat(
     return {
       history,
       readOnly,
+      canManage,
       ask(...args) {
         if (pending) return Promise.reject(Error('Wait for the current answer to finish.'))
         pending = ask(...args).finally(() => {
+          active = undefined
           stage = undefined
           pending = undefined
         })

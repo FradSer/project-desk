@@ -181,6 +181,12 @@ export function AISettingsDialog({
           />
           Enable project tools for models that support function calling
         </label>
+        {config.tools && (
+          <span className="caption">
+            Project chats can search across views and send matching data to your model. Select rows or open an
+            item to limit the scope. Changes require review.
+          </span>
+        )}
         <label className="pp-row">
           <input
             type="checkbox"

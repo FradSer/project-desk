@@ -3,6 +3,15 @@ import {sample} from './demo'
 import {ghpmCommand, ghpmFilter, ghpmSkills, issueDraft, matchingViews, projectHealth} from './ghpm'
 import {buildAIContext} from './aiContext'
 import {viewRows} from './viewRows'
+import {skillGuide} from './ghpmInstructions'
+
+test('each bundled workflow has model guidance without its CLI or setup instructions', () => {
+  for (const skill of ghpmSkills) {
+    const guide = skillGuide(skill.id)
+    expect(guide.length).toBeGreaterThan(100)
+    expect(guide).not.toMatch(/gh (?:api|auth|project|issue)|ghpm\.json|\$HOME|\.sh\b|\bGITHUB_TOKEN\b/i)
+  }
+})
 
 test('six bundled commands accept only an exact slash token and preserve argument text', () => {
   expect(ghpmSkills.map((s) => s.id)).toEqual([

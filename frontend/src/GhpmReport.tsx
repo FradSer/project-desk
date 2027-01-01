@@ -11,14 +11,20 @@ type Chat = ReturnType<typeof useThreads>
 function Health({filter, chat}: {filter: string; chat: Chat}) {
   const {p, items, openItem} = useDesk()
   const {selected} = chat
-  const {status, total, open, owners, unassigned} = projectHealth(p, chat.items, selected, filter)
-  const size = selected.length || items.length
+  const {status, total, open, owners, unassigned} = projectHealth(
+    p,
+    chat.projectWide ? p.items : chat.items,
+    selected,
+    filter,
+  )
+  const size = chat.projectWide ? chat.context.total : selected.length || items.length
   const choices = p.fields.find((f) => f.name === 'Status')?.options
   const color = (name: string) => tint(choices?.find((o) => o.name === name)?.color)
   return (
     <>
       <div className="caption">
-        {total} of {size} {selected.length ? 'selected' : 'matching'} {size === 1 ? 'item' : 'items'} visible
+        {total} of {size} {chat.projectWide ? 'project' : selected.length ? 'selected' : 'visible'}{' '}
+        {size === 1 ? 'item' : 'items'}
         {filter && ' · ' + filter}
       </div>
       <div className="ghpmCounts">

@@ -24,8 +24,13 @@ type Page<T> = {
 }
 type Selection = (after?: boolean) => string
 
-async function readNode<T>(query: string, variables: {id: string; after?: string | null}, missing: string) {
-  const {node} = await graphql<{node: T | null}>(query, variables)
+async function readNode<T>(
+  query: string,
+  variables: {id: string; after?: string | null},
+  missing: string,
+  signal?: AbortSignal,
+) {
+  const {node} = await graphql<{node: T | null}>(query, variables, signal)
   if (!node) throw new Error(missing)
   return node
 }
@@ -63,8 +68,15 @@ async function paginate<T>(
 }
 
 // A connection can arrive with its parent. Read further pages from the parent node alone.
-function collect<T>(type: string, id: string, select: Selection, first?: Page<T> | null): Promise<T[]> {
+function collect<T>(
+  type: string,
+  id: string,
+  select: Selection,
+  first?: Page<T> | null,
+  signal?: AbortSignal,
+): Promise<T[]> {
   return paginate(first, async (after) => {
+    signal?.throwIfAborted()
     const node = await readNode<{page: Page<T> | null}>(
       `
       query Read${type}($id: ID!, $after: String) {
@@ -72,6 +84,7 @@ function collect<T>(type: string, id: string, select: Selection, first?: Page<T>
       }`,
       {id, after},
       `${type} is no longer accessible. Refresh to try again.`,
+      signal,
     )
     return node.page
   })
@@ -184,10 +197,11 @@ const views = connection(
   'orderBy: {field: POSITION, direction: ASC}',
 )
 
-async function toView(view: RawView): Promise<View> {
+async function toView(view: RawView, signal?: AbortSignal): Promise<View> {
   const {id, number, name, layout, filter} = view
   // view.fields is ordered by project field position. The configuration preserves visible column order.
   const fields = await paginate(view.configuration.visibleFields, async (after) => {
+    signal?.throwIfAborted()
     const node = await readNode<{configuration: Configuration}>(
       `
       query VisibleFields($id: ID!, $after: String) {
@@ -195,10 +209,11 @@ async function toView(view: RawView): Promise<View> {
       }`,
       {id, after},
       'This view no longer exists. Refresh the project.',
+      signal,
     )
     return node.configuration.visibleFields
   })
-  const sort = await collect('ProjectV2View', id, sorts, view.sortByFields)
+  const sort = await collect('ProjectV2View', id, sorts, view.sortByFields, signal)
   return {
     id,
     number,
@@ -345,7 +360,8 @@ type Row = Pick<Item, 'id' | 'archived' | 'createdAt' | 'updatedAt'> & {
   fieldValues: Page<RawValue>
 }
 
-async function toItem(row: Row, fields: Map<string, Field>): Promise<Item> {
+async function toItem(row: Row, fields: Map<string, Field>, signal?: AbortSignal): Promise<Item> {
+  signal?.throwIfAborted()
   const c = row.content
   const base = {id: row.id, archived: row.archived, createdAt: row.createdAt, updatedAt: row.updatedAt}
   if (!c)
@@ -361,8 +377,8 @@ async function toItem(row: Row, fields: Map<string, Field>): Promise<Item> {
       linked: [],
       values: {},
     }
-  const entries = await collect('ProjectV2Item', row.id, fieldValues, row.fieldValues)
-  const reviewers = await collect(c.kind, c.id, reviews, c.reviewRequests ?? null)
+  const entries = await collect('ProjectV2Item', row.id, fieldValues, row.fieldValues, signal)
+  const reviewers = await collect(c.kind, c.id, reviews, c.reviewRequests ?? null, signal)
   return {
     ...base,
     contentId: c.id,
@@ -397,9 +413,9 @@ async function toItem(row: Row, fields: Map<string, Field>): Promise<Item> {
     issueType: c.issueType ?? undefined,
     parent: c.parent ?? undefined,
     progress: c.progress,
-    assignees: await collect(c.kind, c.id, assignees, c.assignees),
-    labels: await collect(c.kind, c.id, labels, c.labels ?? null),
-    linked: await collect(c.kind, c.id, linked, c.closedByPullRequestsReferences ?? null),
+    assignees: await collect(c.kind, c.id, assignees, c.assignees, signal),
+    labels: await collect(c.kind, c.id, labels, c.labels ?? null, signal),
+    linked: await collect(c.kind, c.id, linked, c.closedByPullRequestsReferences ?? null, signal),
     reviewers: reviewers.flatMap((r) => r.requestedReviewer?.login ?? r.requestedReviewer?.slug ?? []),
     values: toValues(entries, fields),
   }
@@ -425,7 +441,8 @@ type Metadata = Summary & {
   statusUpdates: Page<Update>
 }
 
-export async function loadProject({owner, user, number}: Target): Promise<Project> {
+export async function loadProject({owner, user, number}: Target, signal?: AbortSignal): Promise<Project> {
+  signal?.throwIfAborted()
   const {account, viewer} = await graphql<{
     viewer: Actor
     account: {login: string; project: Metadata | null} | null
@@ -442,28 +459,33 @@ export async function loadProject({owner, user, number}: Target): Promise<Projec
       }
     }`,
     {owner, number},
+    signal,
   )
+  signal?.throwIfAborted()
   if (!account?.project)
     throw new Error(`Cannot access ${owner} project #${number}. Check the project URL and GitHub permissions.`)
   const project = account.project
   const {id} = project
   const warnings: string[] = []
   const [rawFields, rawViews, repos, statuses, rows, workflowList] = await Promise.all([
-    collect('ProjectV2', id, fieldSelection, project.fields),
-    collect('ProjectV2', id, views, project.views),
-    collect('ProjectV2', id, repositories, project.repositories),
-    collect('ProjectV2', id, updates, project.statusUpdates),
-    collect<Row>('ProjectV2', id, items),
+    collect('ProjectV2', id, fieldSelection, project.fields, signal),
+    collect('ProjectV2', id, views, project.views, signal),
+    collect('ProjectV2', id, repositories, project.repositories, signal),
+    collect('ProjectV2', id, updates, project.statusUpdates, signal),
+    collect<Row>('ProjectV2', id, items, undefined, signal),
     // GitHub can deny workflow access even when project items are readable.
-    collect<Workflow>('ProjectV2', id, workflows).catch(() => {
+    collect<Workflow>('ProjectV2', id, workflows, undefined, signal).catch(() => {
       warnings.push('Could not load project workflows. Check your access on GitHub.')
       return []
     }),
   ])
+  signal?.throwIfAborted()
   const fields = rawFields.map(toField)
   const byId = new Map(fields.map((f) => [f.id, f]))
   const allItems: Item[] = []
-  for (const row of rows) allItems.push(await toItem(row, byId))
+  for (const row of rows) allItems.push(await toItem(row, byId, signal))
+  const allViews = await Promise.all(rawViews.map((view) => toView(view, signal)))
+  signal?.throwIfAborted()
   return {
     ...project,
     owner: account.login,
@@ -472,7 +494,7 @@ export async function loadProject({owner, user, number}: Target): Promise<Projec
     shortDescription: project.shortDescription ?? '',
     readme: project.readme ?? '',
     fields,
-    views: await Promise.all(rawViews.map(toView)),
+    views: allViews,
     repositories: repos,
     items: allItems,
     statusUpdates: statuses.map(({creator, body, status, startDate, targetDate, ...rest}) => ({
@@ -520,6 +542,21 @@ const comments = connection('comments', 'id body createdAt url author { login av
 const children = connection('subIssues', link)
 type RawComment = Omit<Comment, 'author'> & {author: {login: string; avatarUrl: string} | null}
 
+export async function readComments(
+  item: Item,
+  signal?: AbortSignal,
+  first?: Page<RawComment>,
+): Promise<Comment[]> {
+  if (item.kind !== 'Issue' && item.kind !== 'PullRequest') return []
+  const replies = await collect(item.kind, item.contentId, comments, first, signal)
+  signal?.throwIfAborted()
+  return replies.map(({author, ...reply}) => ({
+    ...reply,
+    author: author?.login ?? 'ghost',
+    avatarUrl: author?.avatarUrl,
+  }))
+}
+
 export async function extras(item: Item): Promise<Extra> {
   if (item.kind !== 'Issue' && item.kind !== 'PullRequest') return {comments: [], children: []}
   const node = await readNode<{comments: Page<RawComment>; subIssues?: Page<Link>}>(
@@ -530,13 +567,8 @@ export async function extras(item: Item): Promise<Extra> {
     {id: item.contentId},
     'This item is no longer accessible.',
   )
-  const replies = await collect(item.kind, item.contentId, comments, node.comments)
   return {
-    comments: replies.map(({author, ...reply}) => ({
-      ...reply,
-      author: author?.login ?? 'ghost',
-      avatarUrl: author?.avatarUrl,
-    })),
+    comments: await readComments(item, undefined, node.comments),
     children: await collect(item.kind, item.contentId, children, node.subIssues ?? null),
   }
 }

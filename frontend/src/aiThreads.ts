@@ -1,7 +1,7 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {planChanges} from './aiActions'
 import type {AIChat, ChatLine} from './aiChat'
-import {buildAIContext, sameSource, type ChatSource} from './aiContext'
+import {buildAIContext, projectContext, sameSource, type ChatSource} from './aiContext'
 import {aiSession} from './aiSettings'
 import {useDesk} from './desk'
 import type {ChatEntry} from './panels'
@@ -17,11 +17,15 @@ type Thread = Summary & {
   pending?: string
   partial?: string
   pendingSource?: ChatSource
+  activity?: string[]
+  viewOnly?: boolean
+  readText?: boolean
   unread?: boolean
   error?: string
   review?: ReturnType<typeof planChanges>
   scope?: string
   readOnly?: boolean
+  canManage?: boolean
 }
 const prefix = 'desk:ai:chats:'
 const empty = (itemId?: string): Thread => ({id: localId(), title: '', itemId})
@@ -178,8 +182,10 @@ export function useThreadStore() {
     })
   }, [panels])
   useEffect(() => {
-    setThreads((list) => list.map((t) => (t.description ? {...t, description: undefined} : t)))
-  }, [config?.provider, config?.baseURL, config?.model])
+    setThreads((list) =>
+      list.map((t) => (t.description || t.readText ? {...t, description: undefined, readText: false} : t)),
+    )
+  }, [config?.provider, config?.baseURL, config?.model, config?.tools])
   function saveIndex(list: Thread[]) {
     if (!config?.keepChat) return
     const saved = list.filter((t) => t.title).map(summary)
@@ -283,7 +289,19 @@ export type ThreadStore = ReturnType<typeof useThreadStore>
 
 export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean) {
   const {itemId} = entry
-  const {base, p, view, visibleItems, selected: selection, slice, expanded, collapsed, table} = useDesk()
+  const {
+    base,
+    p,
+    live,
+    refresh,
+    view,
+    visibleItems,
+    selected: selection,
+    slice,
+    expanded,
+    collapsed,
+    table,
+  } = useDesk()
   const {threads, select, setThreads, sessions, requests, viewing, saveIndex, release} = store
   const config = aiSession()
   const current = currentThread(threads, itemId, store.panelThreads[entry.id])
@@ -295,19 +313,27 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
   }, [active, current?.id, store.viewports, id, viewport])
 
   const selected = itemId ? [itemId] : selection
-  const items = itemId && table ? table.detailItems : visibleItems
+  // An explicitly opened issue may come from an agent result outside the current filter.
+  // Its chat still shares just that item. Edits below require a visible row.
+  const items = itemId ? p.items : visibleItems
   const lastSource = thread.pendingSource ?? thread.lines?.at(-1)?.source
   const body = itemId && items.find((i) => i.id === itemId)?.body
   const includeDescription = !!body && (thread.description ?? sharedDescription(lastSource)) === body
-  const canManage = !!config?.tools && p.canUpdate && (!itemId || visibleItems.some((i) => i.id === itemId))
+  const projectAccess = !!config?.tools && p.canUpdate
+  const offscreen = !!itemId && !visibleItems.some((i) => i.id === itemId)
+  const canManage = projectAccess && !offscreen && thread.canManage !== false
+  const canSearch = !!config?.tools && !itemId && selection.length === 0
+  const projectWide = canSearch && !thread.viewOnly
   const context = useMemo(() => {
+    if (projectWide) return projectContext(p, view)
     const target = itemId ? {itemId, includeDescription} : selection
     return buildAIContext(p, view, items, target, canManage, table?.order)
-  }, [p, view, items, selection, itemId, includeDescription, canManage, table?.order])
+  }, [p, view, items, selection, itemId, includeDescription, canManage, table?.order, projectWide])
   const scope = JSON.stringify([
     base,
     itemId,
-    canManage,
+    projectAccess,
+    config?.tools,
     config?.provider ?? 'custom',
     config?.baseURL,
     config?.model,
@@ -318,11 +344,14 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
     viewId: view.id,
     viewName: view.name,
     selected: selected.length === 1 ? selected[0] : undefined,
+    ...(projectWide && {projectWide: true}),
+    ...(itemId && {offscreen}),
   }
-  // A different view can continue the chat, but cannot reuse the previous turn's actions.
+  // Project proposals are bound to retrieved IDs. Focused proposals also
+  // require the exact view and selection that were shared.
   const readOnly = !!thread.readOnly || (!!thread.scope && thread.scope !== scope)
-  const stale = readOnly || !sameSource(lastSource, source)
-  const canAsk = context.count > 0 || (!itemId && (canManage || !!thread.lines?.length))
+  const stale = readOnly || (!(projectWide && lastSource?.projectWide) && !sameSource(lastSource, source))
+  const canAsk = projectWide || context.count > 0 || (!itemId && (canManage || !!thread.lines?.length))
   const visibleItem =
     selected.length === 1 && context.count === 1
       ? items.find((item) => item.id === context.itemIds[0])
@@ -345,7 +374,7 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
     if (!session) {
       if (!config) throw Error('Open AI settings first.')
       const ready = Promise.all([import('./aiChat'), closing.get(id)]).then(([{openChat}]) =>
-        openChat(config, context.text, prefix + id, canManage, {base, itemId}),
+        openChat(config, context.text, prefix + id, projectAccess, {base, itemId}),
       )
       // A minimized chat can reopen with other settings while Pi is still loading.
       session = {scope, ready}
@@ -364,7 +393,12 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
         if (disposed) return
         if (chat.readOnly) await release(id)
         if (disposed) return
-        update({lines: [...chat.history], readOnly: chat.readOnly, scope: session.scope})
+        update({
+          lines: [...chat.history],
+          readOnly: chat.readOnly,
+          canManage: chat.canManage,
+          scope: session.scope,
+        })
       })
       .catch(() => {
         if (disposed) return
@@ -400,6 +434,7 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
         description: undefined,
         question: '',
         partial: '',
+        activity: undefined,
         error: '',
         review: undefined,
         scope,
@@ -430,10 +465,28 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
         q,
         (partial) => update({partial}),
         controller.signal,
-        (changes) => {
-          review = planChanges(p, view, context, changes, {selected, slice, expanded, collapsed})
+        (changes, retrieved) => {
+          review = planChanges(retrieved?.project ?? p, view, retrieved ?? context, changes, {
+            selected,
+            slice,
+            expanded,
+            collapsed,
+          })
         },
         source,
+        projectWide
+          ? {
+              project: p,
+              view,
+              visible: visibleItems,
+              tableOrder: table?.order,
+              viewState: {slice, expanded, collapsed},
+              live,
+              refresh: live ? (signal) => refresh(true, signal) : undefined,
+              readText: thread.readText,
+              progress: (activity) => update({activity, partial: ''}),
+            }
+          : undefined,
       )
       if (review && !controller.signal.aborted) update({review})
     } catch (e) {
@@ -447,6 +500,8 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
       update({
         pending: '',
         pendingSource: undefined,
+        activity: undefined,
+        readText: false,
         partial: '',
         lines: chat && [...chat.history],
         unread: viewing.current !== id,
@@ -468,6 +523,8 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
     continueDraft: () => store.continueDraft(thread),
     canComment: p.canUpdate && (selectedItem?.kind === 'Issue' || selectedItem?.kind === 'PullRequest'),
     canManage,
+    canSearch,
+    projectWide,
     includeDescription,
     canAsk,
     readOnly,

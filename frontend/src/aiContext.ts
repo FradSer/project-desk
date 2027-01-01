@@ -15,17 +15,33 @@ export type ChatSource = {
   itemIds: string[]
   text: string
   selected?: string
+  projectWide?: boolean
+  offscreen?: boolean
 }
 
 export function sameSource(previous: ChatSource | undefined, next: ChatSource) {
   return (
     !!previous &&
     previous.viewId === next.viewId &&
+    previous.projectWide === next.projectWide &&
+    previous.offscreen === next.offscreen &&
     previous.selected === next.selected &&
     previous.text === next.text &&
     previous.itemIds.length === next.itemIds.length &&
     previous.itemIds.every((id, i) => id === next.itemIds[i])
   )
+}
+
+// Only orientation goes in the first request. Item IDs and row mappings stay
+// inside the app and are bound to the project at the time of each question.
+export function projectContext(project: Project, view: View): ReturnType<typeof buildAIContext> {
+  const count = project.items.filter((i) => !i.archived && i.kind !== 'Redacted').length
+  const text = JSON.stringify({
+    scope: 'project',
+    project: project.title.slice(0, 256),
+    currentView: view.name.slice(0, 256),
+  })
+  return {text, count, total: count, itemIds: [], fields: [], positions: {}, descriptionTooLong: false}
 }
 
 function fieldValue(item: Item, field: Field, view: View) {
@@ -68,6 +84,14 @@ function itemSummary(
   return {row, tableRows, repo, number, kind, state, title, fields: values, dates}
 }
 
+export function editableProjectField(field: Field) {
+  if (field.isIssueField || field.issueFieldId) return false
+  if (field.type === 'DATE' || field.type === 'NUMBER') return true
+  if (field.type !== 'SINGLE_SELECT' && field.type !== 'ITERATION') return false
+  const options = field.options?.map((option) => option.name)
+  return !!options?.length && new Set(options).size === options.length
+}
+
 function editScope(visible: Field[]) {
   const fields: Field[] = []
   const editableFields = []
@@ -75,11 +99,9 @@ function editScope(visible: Field[]) {
   let remaining = 6_000
   for (const field of visible) {
     const {name, type} = field
-    if (field.isIssueField || field.issueFieldId) continue
+    if (!editableProjectField(field)) continue
     const choice = type === 'SINGLE_SELECT' || type === 'ITERATION'
-    if (!choice && type !== 'DATE' && type !== 'NUMBER') continue
     const options = choice ? field.options?.map((o) => o.name) : undefined
-    if (choice && (!options?.length || new Set(options).size !== options.length)) continue
     const entry = {name, type, options}
     const size = JSON.stringify(entry).length + 1
     if (size > remaining) continue
@@ -104,7 +126,7 @@ export function buildAIContext(
   const column = board ? columnField(project, view) : undefined
   const rows = items.filter((item) => {
     if (item.archived || item.kind === 'Redacted' || (selection.size && !selection.has(item.id))) return false
-    if (!board) return true
+    if (!board || (!tools && !Array.isArray(selected))) return true
     if (!column) return false
     const name = displayValues(item, column.name, project.fields)[0] ?? ''
     return !view.hidden?.includes(name)

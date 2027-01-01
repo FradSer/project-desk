@@ -1,6 +1,8 @@
 import 'fake-indexeddb/auto'
 import {afterEach, expect, mock, spyOn, test} from 'bun:test'
 import {openChat, summarizeDescription} from './aiChat'
+import {projectContext} from './aiContext'
+import {sample} from './demo'
 import {preset, providers} from './aiProviders'
 import * as settings from './aiSettings'
 import * as project from './project'
@@ -22,29 +24,31 @@ function sse(events: {type: string; [key: string]: unknown}[]) {
   return new Response(body, {headers: {'Content-Type': 'text/event-stream'}})
 }
 
-function responses(text?: string) {
+function responses(text?: string, toolName = name, parameters = args) {
   const start = text
     ? {type: 'message', id: 'msg_1', role: 'assistant', content: []}
-    : {type: 'function_call', id: 'fc_1', call_id: 'call_1', name, arguments: ''}
+    : {type: 'function_call', id: 'fc_1', call_id: 'call_1', name: toolName, arguments: ''}
   const done = text
     ? {...start, content: [{type: 'output_text', text, annotations: []}]}
-    : {...start, arguments: args}
+    : {...start, arguments: parameters}
   return sse([
     {type: 'response.created', response: {id: 'resp_1'}},
     {type: 'response.output_item.added', output_index: 0, item: start},
     {
       type: text ? 'response.output_text.delta' : 'response.function_call_arguments.delta',
       output_index: 0,
-      delta: text ?? args,
+      delta: text ?? parameters,
     },
     {type: 'response.output_item.done', output_index: 0, item: done},
     {type: 'response.completed', response: {id: 'resp_1', status: 'completed', output: [done]}},
   ])
 }
 
-function messages(text?: string) {
-  const content_block = text ? {type: 'text', text: ''} : {type: 'tool_use', id: 'toolu_1', name, input: {}}
-  const delta = text ? {type: 'text_delta', text} : {type: 'input_json_delta', partial_json: args}
+function messages(text?: string, toolName = name, parameters = args) {
+  const content_block = text
+    ? {type: 'text', text: ''}
+    : {type: 'tool_use', id: 'toolu_1', name: toolName, input: {}}
+  const delta = text ? {type: 'text_delta', text} : {type: 'input_json_delta', partial_json: parameters}
   return sse([
     {
       type: 'message_start',
@@ -148,6 +152,53 @@ test('description summaries never return partial text or provider errors', async
 })
 
 for (const provider of ['openai', 'anthropic'] as const) {
+  test(provider + ' returns project evidence through the native tool protocol for one question', async () => {
+    const stream = provider === 'openai' ? responses : messages
+    const send = spyOn(globalThis, 'fetch')
+      .mockRejectedValue(Error('Unexpected request'))
+      .mockResolvedValueOnce(stream(undefined, 'search_project_items', JSON.stringify({query: '#106'})))
+      .mockResolvedValueOnce(stream('Inspect #106.'))
+      .mockResolvedValueOnce(stream('Ready.'))
+    spyOn(project, 'remember').mockImplementation(() => {})
+    const config = {...preset(provider), keepChat: false, tools: true}
+    await settings.configureAI(config, key)
+    const p = sample()
+    p.canUpdate = false
+    const view = p.views[2]
+    const source = {
+      viewId: view.id,
+      viewName: view.name,
+      itemIds: [],
+      text: projectContext(p, view).text,
+      projectWide: true,
+    }
+    const chat = await openChat(config, '', 'fixture', false, {base: project.keyFor(p)})
+    const ask = (q: string) =>
+      chat.ask(q, () => {}, signal, undefined, source, {project: p, view, visible: [], live: false})
+    try {
+      await ask('Find the issue')
+      expect(chat.history.at(-1)?.text).toBe('Inspect #106.')
+      await ask('Thanks')
+      const [start, results, follow] = send.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+      const title = p.items[4].title
+      expect(send).toHaveBeenCalledTimes(3)
+      expect(JSON.stringify(start.tools)).toContain('search_project_items')
+      expect(JSON.stringify(start.tools)).not.toMatch(/propose_project_changes|read_project_text/)
+      expect(JSON.stringify(start)).not.toContain(title)
+      const evidence =
+        provider === 'openai'
+          ? results.input.find((m: {type: string}) => m.type === 'function_call_output')
+          : results.messages.at(-1).content.find((m: {type: string}) => m.type === 'tool_result')
+      expect(evidence.call_id ?? evidence.tool_use_id).toBe(provider === 'openai' ? 'call_1' : 'toolu_1')
+      expect(JSON.stringify(evidence)).toContain(title)
+      expect(JSON.stringify(results)).not.toMatch(/fixture-only-key|sk-placeholder|item-4/)
+      expect(JSON.stringify(follow)).toContain('Inspect #106.')
+      expect(JSON.stringify(follow)).not.toContain(title)
+    } finally {
+      await chat.close()
+    }
+  })
+
   test(provider + ' sends the selected model without requesting a fallback or remote thread', async () => {
     const stream = provider === 'openai' ? responses : messages
     const send = spyOn(globalThis, 'fetch').mockRejectedValue(Error('Unexpected request'))

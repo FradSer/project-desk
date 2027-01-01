@@ -46,7 +46,7 @@ function messageBlocks(el: HTMLDivElement) {
 function Messages({chat, children}: {chat: Chat; children: ReactNode}) {
   const {view} = useDesk()
   const {viewport, thread, active} = chat
-  const {pending, partial, lines, error} = thread
+  const {pending, partial, lines, error, activity} = thread
   const log = useRef<HTMLDivElement>(null)
   const anchor = useRef(viewport.reading)
   const [reading, setReading] = useState(!!anchor.current)
@@ -100,7 +100,7 @@ function Messages({chat, children}: {chat: Chat; children: ReactNode}) {
   useLayoutEffect(() => {
     if (!anchor.current || (pending && !sending.current)) latest()
     sending.current = !!pending
-  }, [pending, partial, lines, error])
+  }, [pending, partial, lines, error, activity])
   return (
     <div className="aiMessages">
       <div
@@ -133,6 +133,25 @@ function Messages({chat, children}: {chat: Chat; children: ReactNode}) {
   )
 }
 
+function AgentActivity({steps, pending}: {steps?: string[]; pending?: boolean}) {
+  if (!steps?.length) return null
+  return (
+    <details className="aiActivity caption" aria-label="Agent activity">
+      <summary>
+        <SearchIcon size={14} />
+        <span className="truncate">
+          {pending ? steps.at(-1) : steps.length + (steps.length === 1 ? ' step' : ' steps')}
+        </span>
+      </summary>
+      <ol>
+        {steps.map((step, index) => (
+          <li key={index}>{step}</li>
+        ))}
+      </ol>
+    </details>
+  )
+}
+
 function Transcript({chat}: {chat: Chat}) {
   const {p, view, copy, setModal, openItem, add} = useDesk()
   const {thread, context, stale, selectedItem, canComment} = chat
@@ -151,7 +170,7 @@ function Transcript({chat}: {chat: Chat}) {
   const command = request?.role === 'user' ? ghpmCommand(request.text) : undefined
   const issue = command?.id === 'ghpm-issue' ? issueDraft(reply) : undefined
   // Item chats use the same repository lookup as the issue description, independent
-  // of the current filter. Project chats keep each turn's original set of items.
+  // of the current filter. Focused questions keep their original set of items.
   const linksFor = useMemo(() => {
     const byId = new Map(p.items.map((i) => [i.id, i]))
     const origin = thread.itemId && byId.get(thread.itemId)
@@ -161,8 +180,10 @@ function Transcript({chat}: {chat: Chat}) {
       origin.kind !== 'Redacted' &&
       itemReferences(p.items, origin.repo?.nameWithOwner)
     const cache = new Map<ChatSource | undefined, ReturnType<typeof itemReferences>>()
+    let projectLinks: ReturnType<typeof itemReferences> | undefined
     return (source?: ChatSource) => {
       if (related) return related
+      if (source?.projectWide) return (projectLinks ??= itemReferences(p.items))
       if (!cache.has(source)) {
         const items = source?.itemIds.flatMap((id) => byId.get(id) ?? []) ?? []
         cache.set(source, itemReferences(items))
@@ -175,7 +196,9 @@ function Transcript({chat}: {chat: Chat}) {
   const work = command?.id === 'ghpm-work'
   const explicit = work && command.argument.includes('#')
   const targets =
-    explicit && !stale ? links.mentioned(command.argument).filter((i) => context.itemIds.includes(i.id)) : []
+    explicit && !stale
+      ? links.mentioned(command.argument).filter((i) => chat.projectWide || context.itemIds.includes(i.id))
+      : []
   const comment = explicit
     ? targets.length === 1
       ? targets[0]
@@ -198,13 +221,15 @@ function Transcript({chat}: {chat: Chat}) {
             <div className="aiQuestion promptCopy">{line.text}</div>
           </Fragment>
         ) : (
-          <Markdown key={i} references={linksFor(line.source)}>
-            {line.text}
-          </Markdown>
+          <Fragment key={i}>
+            <AgentActivity steps={line.activity} />
+            <Markdown references={linksFor(line.source)}>{line.text}</Markdown>
+          </Fragment>
         ),
       )}
       {pending && (
         <>
+          <AgentActivity steps={thread.activity} pending />
           {partial && <Markdown references={linksFor(pendingSource)}>{partial}</Markdown>}
           {!partial && (
             <span className="caption" role="status">
@@ -556,7 +581,7 @@ export function ChatPanel({entry, store}: {entry: ChatEntry; store: ThreadStore}
               <div className="aiChanged">
                 <span className="caption" role="status">
                   {thread.itemId && !chat.subject
-                    ? 'This item is no longer in the current view.'
+                    ? 'This item is no longer available.'
                     : 'This chat uses different AI settings or permissions. Restore them or start a new chat.'}
                 </span>
                 {hasDraft && (

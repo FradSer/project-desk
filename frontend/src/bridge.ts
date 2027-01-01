@@ -6,8 +6,14 @@ export const projectScopeMessage =
 
 type Envelope<T> = {data?: T; errors?: {type?: string; message: string}[]}
 
-export async function graphql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
-  const response = await Desktop.graphQL(JSON.stringify({query, variables}))
+export async function graphql<T>(
+  query: string,
+  variables: Record<string, unknown> = {},
+  signal?: AbortSignal,
+): Promise<T> {
+  const send = signal ? Desktop.graphQL.with({signal}) : Desktop.graphQL
+  const response = await send(JSON.stringify({query, variables}))
+  signal?.throwIfAborted()
   access = response.access
   const {data, errors} = JSON.parse(response.body) as Envelope<T>
   if (errors?.length) {

@@ -8,9 +8,11 @@ import {
   listProjects,
   loadProject,
   parseRepositoryName,
+  readComments,
   searchItems,
 } from './githubRead'
 import type {Item} from './model'
+import {Desktop} from './mygo'
 
 afterEach(() => mock.restore())
 
@@ -40,6 +42,49 @@ const project = {
   statusUpdates: page(),
 }
 const root = {owner: 'org', number: 42}
+
+test('Stop reaches the in-flight MyGo request for project data and discussion pages', async () => {
+  const call = spyOn(Desktop.graphQL, 'with').mockImplementation(({signal}) => () =>
+    new Promise((_, reject) => {
+      signal!.addEventListener('abort', () => reject(signal!.reason), {once: true})
+    }),
+  )
+  for (const read of [
+    (signal: AbortSignal) => loadProject(root, signal),
+    (signal: AbortSignal) => readComments({kind: 'Issue', contentId: 'issue'} as Item, signal),
+  ]) {
+    const controller = new AbortController()
+    const waiting = read(controller.signal)
+    controller.abort()
+    await expect(waiting).rejects.toMatchObject({name: 'AbortError'})
+    expect(call).toHaveBeenLastCalledWith({signal: controller.signal})
+  }
+  expect(call).toHaveBeenCalledTimes(2)
+})
+
+test('stopping a project refresh prevents new GitHub requests after metadata or a partial page', async () => {
+  for (const stopAt of ['metadata', 'items']) {
+    const controller = new AbortController()
+    const requests: string[] = []
+    const send = respond((query, {after}) => {
+      requests.push(String(after ?? 'initial'))
+      if (query.includes('query LoadProject')) {
+        if (stopAt === 'metadata') controller.abort()
+        return {account: {project}}
+      }
+      if (query.includes('items(')) {
+        controller.abort()
+        return result([], 'should-not-load')
+      }
+      return result([])
+    })
+    await expect(loadProject(root, controller.signal)).rejects.toMatchObject({name: 'AbortError'})
+    expect(requests).not.toContain('should-not-load')
+    if (stopAt === 'metadata') expect(requests).toHaveLength(1)
+    else expect(requests.length).toBeGreaterThan(1)
+    send.mockRestore()
+  }
+})
 
 test('Project reads use project item IDs, content IDs and field IDs separately, including later pages', async () => {
   const priority = {
@@ -381,6 +426,22 @@ test('Editor choices and issue details page independently and handle missing act
   expect(details.comments.map((c) => c.author)).toEqual(['ghost', 'me'])
   expect(details.children[0].id).toBe('child')
   expect(await extras({kind: 'DraftIssue'} as Item)).toEqual({comments: [], children: []})
+})
+
+test('discussion reads fetch only the requested comments and stop before the next page on cancellation', async () => {
+  const controller = new AbortController()
+  const request = respond((query, {id}) => {
+    expect(query).toContain('comments(')
+    expect(query).not.toContain('subIssues')
+    expect(id).toBe('issue')
+    controller.abort()
+    return result([{author: null, body: 'A'}], 'next')
+  })
+  await expect(
+    readComments({kind: 'Issue', contentId: 'issue'} as Item, controller.signal),
+  ).rejects.toMatchObject({name: 'AbortError'})
+  expect(await readComments({kind: 'DraftIssue'} as Item)).toEqual([])
+  expect(request).toHaveBeenCalledTimes(1)
 })
 
 test('Exact issue URLs, shorthand and text searches use variables and filter inaccessible nodes', async () => {
