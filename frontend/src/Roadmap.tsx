@@ -1,4 +1,4 @@
-import {Fragment, useRef, useState, type CSSProperties, type PointerEvent} from 'react'
+import {Fragment, useMemo, useRef, useState, type CSSProperties, type PointerEvent} from 'react'
 import {Button, ButtonGroup, CounterLabel, IconButton, SegmentedControl, Select} from '@primer/react'
 import {
   ArrowRightIcon,
@@ -8,33 +8,15 @@ import {
   ChevronRightIcon,
   PlusIcon,
 } from '@primer/octicons-react'
-import type {AddContext} from './actions'
-import {groupValue} from './grouping'
+import {updateItems} from './actions'
+import {useDesk} from './desk'
 import {PartialWriteError} from './githubWrite'
-import type {Field, Item, Project, View} from './model'
-import {editable, message} from './project'
+import type {Field, Item} from './model'
+import {distinct, editable} from './project'
 import {dateChanges, day, range, roadmapDates, type Dates, type Span} from './roadmapDates'
 import {ItemIcon, Submit, tint} from './ui'
 import './roadmap.css'
 
-export {dateChanges}
-
-type Props = {
-  project: Project
-  view: View
-  items: Item[]
-  groups: {name: string; items: Item[]}[]
-  collapsed: Set<string>
-  onToggleGroup: (key: string) => void
-  readOnly: boolean
-  onView: (patch: Partial<View>) => void
-  onOpen: (item: Item) => void
-  onDates: (item: Item, values: {field: Field; value: string | null}[]) => Promise<boolean>
-  onAdd: (context?: AddContext) => void
-  onAddField: () => void
-  onError: (message: string) => void
-  writing: boolean
-}
 const scales = ['Month', 'Quarter', 'Year']
 const iso = (n: number) => new Date(n * day).toISOString().slice(0, 10)
 const short = new Intl.DateTimeFormat('en-US', {month: 'short', day: 'numeric', timeZone: 'UTC'})
@@ -82,20 +64,13 @@ function calendar(center: number, zoom: number) {
   return {start, end, length, ticks, periods, between, percent}
 }
 
-function DateEditor({
-  item,
-  fields,
-  close,
-  onDates,
-  writing,
-  onError,
-}: Pick<Props, 'onDates' | 'writing' | 'onError'> & {item: Item; fields: Dates; close: () => void}) {
+function DateEditor({item, fields, close}: {item: Item; fields: Dates; close: () => void}) {
+  const {commit, writing} = useDesk()
   const [original] = useState(item.values)
   const [draft, setDraft] = useState<Record<string, string>>({})
   const values = {...item.values, ...draft}
   const [a, b] = range({...item, values}, fields)
   const invalid = a != null && b != null && b < a
-  const unique = fields[0].id === fields[1].id ? [fields[0]] : fields
   const changes = dateChanges(item, fields, draft)
   const stale = changes.some(({field}) => item.values[field.id] !== original[field.id])
   return (
@@ -106,16 +81,15 @@ function DateEditor({
       disabled={writing || stale || invalid || !changes.length}
       submit={async () => {
         try {
-          return await onDates(item, changes)
+          return await commit(updateItems([item.id], changes))
         } catch (error) {
+          // The workspace reports partial writes and refreshes the underlying item.
           if (!(error instanceof PartialWriteError)) throw error
-          onError(message(error))
-          return true
         }
       }}
     >
       <strong>{item.title}</strong>
-      {unique.map((field, i) => {
+      {distinct(fields).map((field, i) => {
         const set = (value: string) => setDraft((prev) => ({...prev, [field.id]: value}))
         const date = i ? b : a
         return (
@@ -158,13 +132,13 @@ function DateEditor({
 }
 
 type Axis = ReturnType<typeof calendar>
-type TrackProps = Pick<Props, 'readOnly' | 'onOpen' | 'onDates' | 'onError' | 'writing'> & {
+type TrackProps = {
   item: Item
   fields: Dates
   axis: Axis
   color: string
   jump: (day: number) => void
-  edit: () => void
+  edit?: () => void
 }
 type Drag = {origin: number; dayWidth: number; mode: 'start' | 'end' | 'move'; span: Span}
 
@@ -177,17 +151,16 @@ function shiftDates(d: Drag, axis: Axis, x: number): Span {
   return [start == null ? undefined : start + shift, end == null ? undefined : end + shift]
 }
 
-function Track({item, fields, axis, color, readOnly, onOpen, onDates, jump, edit, onError, writing}: TrackProps) {
+function Track({item, fields, axis, color, jump, edit}: TrackProps) {
+  const {openItem, commit, handle, setError, writing} = useDesk()
   const drag = useRef<Drag | null>(null)
   const moved = useRef(false)
   const [preview, setPreview] = useState<Span>()
-  const [saving, setSaving] = useState(false)
   const actual = range(item, fields)
   const [a, b] = preview ?? actual
-  const canEdit = !readOnly && fields.some((f) => editable(f, item))
-  const open = () => (canEdit ? edit() : onOpen(item))
+  const open = edit ?? (() => openItem(item))
   if (a == null && b == null)
-    return canEdit ? (
+    return edit ? (
       <button className="rm-unscheduled" disabled={writing} onClick={edit}>
         <PlusIcon /> Set dates
       </button>
@@ -215,7 +188,7 @@ function Track({item, fields, axis, color, readOnly, onOpen, onDates, jump, edit
       </button>
     )
   }
-  const movable = (f: Field) => !readOnly && !writing && !saving && f.type === 'DATE' && editable(f, item)
+  const movable = (f: Field) => !!edit && !writing && f.type === 'DATE' && editable(f, item)
   const canDrag = fields.every((f, i) => actual[i] == null || movable(f))
   const resize = a != null && b != null && fields[0].id !== fields[1].id
   const dates = from === to ? iso(from) : `${iso(from)} – ${iso(to)}`
@@ -254,13 +227,13 @@ function Track({item, fields, axis, color, readOnly, onOpen, onDates, jump, edit
     const d = drag.current
     if (!d || !e.isPrimary) return
     drag.current = null
-    if (!moved.current || writing || !canEdit) {
+    if (!moved.current || writing || !edit) {
       setPreview(undefined)
       return
     }
     if (d.span.some((value, i) => value !== actual[i])) {
       setPreview(undefined)
-      onError('These dates have changed. Review the updated range before dragging again.')
+      setError('These dates have changed. Review the updated range before dragging again.')
       return
     }
     const final = shiftDates(d, axis, e.clientX)
@@ -269,25 +242,18 @@ function Track({item, fields, axis, color, readOnly, onOpen, onDates, jump, edit
       if (next != null && next !== actual[i]) draft[fields[i].id] = iso(next)
     })
     const changes = dateChanges(item, fields, draft)
-    setSaving(true)
-    try {
-      if (changes.length) await onDates(item, changes)
-    } catch (error) {
-      onError(message(error))
-    } finally {
-      setSaving(false)
-      setPreview(undefined)
-    }
+    if (changes.length) await handle(() => commit(updateItems([item.id], changes)))
+    setPreview(undefined)
   }
   return (
     <button
       className="rm-bar"
       style={style}
       title={dates}
-      aria-label={`${canEdit ? 'Edit dates' : 'Open'} for ${item.title}, ${dates}`}
+      aria-label={`${edit ? 'Edit dates' : 'Open'} for ${item.title}, ${dates}`}
       data-drag={canDrag}
       data-preview={!!preview}
-      disabled={saving || (writing && canEdit)}
+      disabled={writing && !!edit}
       onPointerDown={pointerDown}
       onPointerMove={pointerMove}
       onPointerUp={pointerUp}
@@ -315,32 +281,17 @@ function Track({item, fields, axis, color, readOnly, onOpen, onDates, jump, edit
   )
 }
 
-export function Roadmap({
-  project,
-  view,
-  items,
-  groups,
-  collapsed,
-  onToggleGroup,
-  readOnly,
-  onOpen,
-  onView,
-  onAdd,
-  onAddField,
-  onDates,
-  onError,
-  writing,
-}: Props) {
+export function Roadmap() {
+  const {p, view, items, roadmapGroups, toggleGroup, openItem, patch, add, fieldDialog, writing} = useDesk()
   const [center, setCenter] = useState(today)
   const [zoom, setZoom] = useState(0)
   const [editingId, setEditing] = useState<string>()
-  const editing = project.items.find((i) => i.id === editingId)
-  const now = today(),
-    axis = calendar(center, zoom)
-  const {fields, available} = roadmapDates(project, view)
+  const editing = editingId && p.items.find((i) => i.id === editingId)
+  const now = today()
+  const axis = useMemo(() => calendar(center, zoom), [center, zoom])
+  const {fields, available} = roadmapDates(p, view)
   const [start, end] = fields
-  const status = project.fields.find((f) => f.name === 'Status')
-  const grouping = project.fields.find((f) => f.name === view.group)
+  const status = p.fields.find((f) => f.name === 'Status')
   const step = (direction: number) =>
     setCenter(zoom === 2 ? monthStart(center, direction * 12) : center + direction * axis.length)
   function select(field: Field, side: 'start' | 'end') {
@@ -349,7 +300,7 @@ export function Roadmap({
         size="small"
         value={field.name}
         aria-label={side === 'start' ? 'Start date field' : 'End date field'}
-        onChange={(e) => onView({start: start.name, end: end.name, [side]: e.target.value})}
+        onChange={(e) => patch({start: start.name, end: end.name, [side]: e.target.value})}
       >
         {available.map((f) => (
           <Select.Option key={f.id} value={f.name}>
@@ -367,8 +318,8 @@ export function Roadmap({
           {select(start, 'start')}
           <ArrowRightIcon />
           {select(end, 'end')}
-          {!readOnly && (
-            <Button size="small" variant="invisible" leadingVisual={PlusIcon} onClick={onAddField}>
+          {p.canUpdate && (
+            <Button size="small" variant="invisible" leadingVisual={PlusIcon} onClick={() => fieldDialog()}>
               Add field
             </Button>
           )}
@@ -424,91 +375,78 @@ export function Roadmap({
               </div>
             </div>
           </div>
-          {groups.map((group) => {
-            const key = grouping?.id + '/' + group.name
-            const initial = grouping && groupValue(grouping, group.name)
-            const label = group.name || 'No ' + grouping?.name
-            return (
-              <Fragment key={key}>
-                {grouping && (
-                  <div className="rm-row rm-group">
+          {roadmapGroups?.map(({key, label, initial, count, folded, items}) => (
+            <Fragment key={key}>
+              {label && (
+                <div className="rm-row rm-group">
+                  <div className="rm-left">
+                    <button className="plain rm-toggle" aria-expanded={!folded} onClick={() => toggleGroup(key)}>
+                      {folded ? <ChevronRightIcon /> : <ChevronDownIcon />}
+                      <span className="truncate" title={label}>
+                        {label}
+                      </span>
+                      <CounterLabel>{count}</CounterLabel>
+                    </button>
+                    {p.canUpdate && initial && (
+                      <IconButton
+                        variant="invisible"
+                        size="small"
+                        disabled={writing}
+                        aria-label={'Add item to ' + label}
+                        icon={PlusIcon}
+                        onClick={() => add({initial: [initial]})}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+              {items.map((item) => {
+                const option = status?.options?.find((o) => o.id === item.values[status.id])
+                const edit =
+                  p.canUpdate && fields.some((f) => editable(f, item)) ? () => setEditing(item.id) : undefined
+                return (
+                  <div className="rm-row rm-item" key={item.id}>
                     <div className="rm-left">
-                      <button
-                        className="plain rm-toggle"
-                        aria-expanded={!collapsed.has(key)}
-                        onClick={() => onToggleGroup(key)}
-                      >
-                        {collapsed.has(key) ? <ChevronRightIcon /> : <ChevronDownIcon />}
-                        <span className="truncate" title={label}>
-                          {label}
-                        </span>
-                        <CounterLabel>{group.items.length}</CounterLabel>
+                      <ItemIcon item={item} />
+                      <button className="rm-title" title={item.title} onClick={() => openItem(item)}>
+                        {item.title}
                       </button>
-                      {!readOnly && initial && (
+                      {item.number && <span>#{item.number}</span>}
+                      {edit && (
                         <IconButton
                           variant="invisible"
                           size="small"
+                          aria-label={`Set dates for ${item.title}`}
+                          icon={CalendarIcon}
                           disabled={writing}
-                          aria-label={'Add item to ' + label}
-                          icon={PlusIcon}
-                          onClick={() => onAdd({initial: [initial]})}
+                          onClick={edit}
                         />
                       )}
                     </div>
+                    <div className="rm-track">
+                      <Track
+                        item={item}
+                        axis={axis}
+                        fields={fields}
+                        color={tint(option?.color ?? 'BLUE')}
+                        jump={setCenter}
+                        edit={edit}
+                      />
+                    </div>
                   </div>
-                )}
-                {!collapsed.has(key) &&
-                  group.items.map((item) => {
-                    const option = status?.options?.find((o) => o.id === item.values[status.id])
-                    return (
-                      <div className="rm-row rm-item" key={item.id}>
-                        <div className="rm-left">
-                          <ItemIcon item={item} />
-                          <button className="rm-title" title={item.title} onClick={() => onOpen(item)}>
-                            {item.title}
-                          </button>
-                          {item.number && <span>#{item.number}</span>}
-                          {!readOnly && fields.some((f) => editable(f, item)) && (
-                            <IconButton
-                              variant="invisible"
-                              size="small"
-                              aria-label={`Set dates for ${item.title}`}
-                              icon={CalendarIcon}
-                              disabled={writing}
-                              onClick={() => setEditing(item.id)}
-                            />
-                          )}
-                        </div>
-                        <div className="rm-track">
-                          <Track
-                            item={item}
-                            axis={axis}
-                            fields={fields}
-                            color={tint(option?.color ?? 'BLUE')}
-                            jump={setCenter}
-                            edit={() => setEditing(item.id)}
-                            readOnly={readOnly}
-                            onOpen={onOpen}
-                            onDates={onDates}
-                            onError={onError}
-                            writing={writing}
-                          />
-                        </div>
-                      </div>
-                    )
-                  })}
-              </Fragment>
-            )
-          })}
+                )
+              })}
+            </Fragment>
+          ))}
           {!items.length && (
             <div className="rm-row">
               <div className="rm-left">No items in this view</div>
             </div>
           )}
-          {!readOnly && (
+          {p.canUpdate && (
             <div className="rm-row">
               <div className="rm-left">
-                <Button variant="invisible" leadingVisual={PlusIcon} disabled={writing} onClick={() => onAdd()}>
+                <Button variant="invisible" leadingVisual={PlusIcon} disabled={writing} onClick={() => add()}>
                   Add item
                 </Button>
               </div>
@@ -516,16 +454,7 @@ export function Roadmap({
           )}
         </div>
       </div>
-      {editing && !readOnly && (
-        <DateEditor
-          item={editing}
-          fields={fields}
-          close={() => setEditing(undefined)}
-          onDates={onDates}
-          onError={onError}
-          writing={writing}
-        />
-      )}
+      {editing && p.canUpdate && <DateEditor item={editing} fields={fields} close={() => setEditing(undefined)} />}
     </section>
   )
 }

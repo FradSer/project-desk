@@ -154,6 +154,21 @@ test('invalid input, normalized settings and key rotation leave active chats alo
   expect(clear).not.toHaveBeenCalled()
 })
 
+test('automatic summaries require opt-in and toggling them preserves the chat sessions', async () => {
+  const save = spyOn(project, 'remember').mockImplementation(() => {})
+  const clear = reset()
+  await configureAI(config, 'fixture')
+  expect(aiSession()?.autoSummaries).toBeUndefined()
+  const enabled = {...config, autoSummaries: true}
+  await configureAI(enabled, '', clear)
+  expect(save.mock.calls.at(-1)).toEqual(['desk:ai', enabled])
+  expect(savedAI().autoSummaries).toBeTrue()
+  await configureAI({...config, autoSummaries: false}, '', clear)
+  expect(save.mock.calls.at(-1)).toEqual(['desk:ai', config])
+  expect(aiSession()).toEqual({...config, hasKey: true})
+  expect(clear).not.toHaveBeenCalled()
+})
+
 test('changing models or tools in memory preserves the sessions and never writes a chat index', async () => {
   const memory = {...config, keepChat: false}
   const save = spyOn(project, 'remember').mockImplementation(() => {})

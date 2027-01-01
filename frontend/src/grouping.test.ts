@@ -5,7 +5,7 @@ import {sample} from './demo'
 import {PartialWriteError} from './githubWrite'
 import {groupValue, moveCard, placement} from './grouping'
 import type {Field} from './model'
-import {dateChanges} from './Roadmap'
+import {dateChanges} from './roadmapDates'
 
 function example() {
   const p = sample()
@@ -33,6 +33,7 @@ test('manual card positions skip archived anchors and ignore either edge of the 
   expect(placement(all, [c, d], 2, a.id)).toBe(d.id)
   expect(placement(all, [a, c, d], 1, c.id)).toBeUndefined()
   expect(placement(all, [a, c, d], 2, c.id)).toBeUndefined()
+  expect(placement(all, [c, d], 0, a.id)).toBeUndefined()
   expect(placement(all, [], 0, c.id)).toBeUndefined()
 })
 

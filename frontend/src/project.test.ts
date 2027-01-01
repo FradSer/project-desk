@@ -15,7 +15,7 @@ import {
   urlFor,
   type LocalView,
 } from './project'
-import {addToProject, changeMembership, editRelationship, updateFieldViews, updateItems} from './actions'
+import {addToProject, changeField, changeMembership, editRelationship, updateFieldViews, updateItems} from './actions'
 import * as bridge from './bridge'
 import type {Field} from './model'
 import {PartialWriteError} from './githubWrite'
@@ -60,6 +60,52 @@ test('Orbit starts offline and keeps the last project and repository choices sep
     expect(repositoryOptions({...p, id: 'other'}).defaultRepo).toEqual(p.repositories[0])
     expect(repositoryOptions({...p, viewer: {id: 'another', login: 'another'}}).defaultRepo).toEqual(p.repositories[0])
   })
+})
+
+test('Orbit field edits preserve matching option IDs, values and view references', async () => {
+  const p = sample()
+  const field = {
+    id: '',
+    name: 'Audience',
+    type: 'MULTI_SELECT',
+    options: [
+      {id: '', name: 'Design'},
+      {id: '', name: 'Support'},
+    ],
+  }
+  const original = (await changeField(p, false, {kind: 'create', field}))!
+  const [design, support] = original.options!
+  expect(original.id).toBeTruthy()
+  expect(design.id).toBeTruthy()
+  expect(support.id).not.toBe(design.id)
+  p.items[0].values[original.id] = design.id + ',' + support.id
+  p.items[1].values[original.id] = support.id
+  p.views[0].fields.push(original.name)
+  const updated = (await changeField(p, false, {
+    kind: 'update',
+    original,
+    field: {...original, name: 'Teams', options: [design]},
+  }))!
+  expect(p.items[0].values[original.id]).toBe(design.id)
+  expect(p.items[1].values[original.id]).toBeUndefined()
+  expect(p.views[0].fields).toContain('Teams')
+  await expect(changeField(p, false, {kind: 'remove', original})).rejects.toThrow('field changed')
+  await changeField(p, false, {kind: 'remove', original: updated})
+  expect(p.views[0].fields).not.toContain('Teams')
+  expect(p.items[0].values[original.id]).toBeUndefined()
+  await expect(changeField(p, false, {kind: 'remove', original: updated})).rejects.toThrow('field was removed')
+})
+
+test('linking an organization field sends its source ID and retains the returned project field ID', async () => {
+  const p = sample()
+  const field = {id: 'source', name: 'Audience', type: 'TEXT', isIssueField: true}
+  const send = spyOn(bridge, 'graphql').mockResolvedValue({
+    createProjectV2IssueField: {projectV2Field: {...field, id: 'linked', issueField: {id: field.id}}},
+  })
+  await changeField(p, true, {kind: 'link', field})
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(send.mock.calls[0][1]).toEqual({input: {projectId: p.id, issueFieldId: 'source'}})
+  expect(p.fields.at(-1)).toMatchObject({id: 'linked', issueFieldId: 'source'})
 })
 
 test('renamed fields survive refresh without pinning shared settings to the device', () => {
@@ -170,6 +216,10 @@ test('a local sort never overwrites a collaborator’s project changes', () => {
   const base = sample().views[0]
   const sort = [{field: 'Status', direction: 'ASC' as const}]
   const draft = patchView(base, {sort})
+  expect(mergeView(base, draft)).not.toBe(base)
+  expect(mergeView(base, patchView(base, {sort: base.sort}, draft))).toBe(base)
+  const synced = {...base, sort}
+  expect(mergeView(synced, draft)).toBe(synced)
   const server = {...base, name: 'Shared', filter: 'is:issue', fields: ['Title', 'Assignees']}
   expect(mergeView(server, draft, true)).toEqual({...server, sort})
   const more = patchView(server, {filter: 'is:pr'}, draft)

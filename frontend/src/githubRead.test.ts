@@ -7,6 +7,7 @@ import {
   listIssueFields,
   listProjects,
   loadProject,
+  parseRepositoryName,
   searchItems,
 } from './githubRead'
 import type {Item} from './model'
@@ -331,6 +332,21 @@ test('An inaccessible continuation cannot masquerade as a complete result', asyn
   await expect(listProjects('Org', false)).rejects.toThrow('next page')
 })
 
+test('empty nodes do not end a connection early and inaccessible parent nodes stop the read', async () => {
+  const request = respond((query, {after}) => {
+    if (query.includes('query ListProjects'))
+      return {account: {id: 'org', login: 'Org', projectsV2: {nodes: null, pageInfo: page([], 'a').pageInfo}}}
+    if (after === 'a') return result([null], 'b')
+    return {node: null}
+  })
+  await expect(listProjects('Org', false)).rejects.toThrow('Organization is no longer accessible')
+  expect(request.mock.calls.map(([, variables]) => variables)).toEqual([
+    {owner: 'Org'},
+    {id: 'org', after: 'a'},
+    {id: 'org', after: 'b'},
+  ])
+})
+
 test('Editor choices and issue details page independently and handle missing actors', async () => {
   respond((query, {id, after}) => {
     if (query.includes('query Choices'))
@@ -391,4 +407,11 @@ test('Exact issue URLs, shorthand and text searches use variables and filter ina
   expect(await findRepository('org/repo')).toEqual(repo)
   await expect(findRepository('https://invalid.test/org/repo')).rejects.toThrow('owner/name')
   expect(request).toHaveBeenCalledTimes(4)
+})
+
+test('repository links normalize GitHub URLs and reject other paths before lookup', () => {
+  for (const input of ['OrbitLab/orbit-desktop', ' https://github.com/OrbitLab/orbit-desktop/ '])
+    expect(parseRepositoryName(input)).toBe('OrbitLab/orbit-desktop')
+  for (const input of ['owner/', 'https://example.com/org/repo', 'org/repo/issues', 'org/repo?tab=wiki'])
+    expect(() => parseRepositoryName(input)).toThrow('owner/name')
 })

@@ -3,7 +3,7 @@ import type {Field, Item, Layout, StatusUpdate, View} from './model'
 import {
   blankView,
   keyFor,
-  localId,
+  layouts,
   localSettings,
   mergeView,
   patchView,
@@ -15,17 +15,19 @@ import {
 import {exportTSV} from './filters'
 import {sliceItems, viewResults, viewRows} from './viewRows'
 import {
+  changeField,
   changeMembership,
   editContent,
   getItem,
   renameField,
-  updateFieldViews,
   type AddContext,
+  type FieldChange,
 } from './actions'
 import {Desktop} from './mygo'
 import {aiSession} from './aiSettings'
 import * as api from './githubWrite'
-import {native, useProject} from './workspace'
+import {native, type ActiveSession} from './workspace'
+import {usePanels} from './panels'
 import type {Anchor, Prompt} from './ui'
 
 type Page = 'project' | 'insights' | 'workflows' | 'settings' | 'archive'
@@ -34,30 +36,26 @@ export type Modal =
   | {type: 'field'; field?: Field}
   | {type: 'add'; context: AddContext}
   | {type: 'convert'; item: Item}
-  | {type: 'aiSettings'; ask?: boolean}
+  | {type: 'aiSettings'; ask?: {quote?: string}}
   | {type: 'aiReview'}
   | {type: 'update'; status?: StatusUpdate; draft?: string}
   | {type: 'prompt'; prompt: Prompt}
 export type Picker = {anchor: Anchor; ids: string[]; field: Field}
 const defaultRows = {expanded: new Set<string>(), collapsed: new Set<string>()}
 
-export function useDeskState() {
-  const session = useProject()
+export function useDeskState(session: ActiveSession) {
   const {p, commit, handle, live, setNotice} = session
   const base = keyFor(p)
   const [page, setPage] = useState<Page>('project')
   const [active, setActive] = useState(() => stored(base + ':last', p.views[0].id))
   const [drafts, setDrafts] = useState<Record<string, ViewDraft>>({})
   const [modal, setModal] = useState<Modal>()
-  const [aiOpen, setAIOpen] = useState(false)
-  const [panel, showPanel] = useState<{id: string; comment?: string}>()
-  const drawer = panel?.id
-  function setDrawer(id?: string, comment?: string) {
-    showPanel(id ? {id, comment} : undefined)
-  }
+  const [details, setDetails] = useState(false)
+  const {closeEditors, ...navigation} = usePanels(p.items)
   const [picker, setPicker] = useState<Picker>()
   const [chart, setChart] = useState<View>()
   const [selected, setSelected] = useState<string[]>([])
+  const selectedIds = useMemo(() => new Set(selected), [selected])
   const [slice, setSlice] = useState<string>()
   const [archiveFilter, setArchiveFilter] = useState('')
   const search = useRef<HTMLInputElement>(null)
@@ -66,7 +64,7 @@ export function useDeskState() {
   const original = p.views.find((v) => v.id === active) ?? p.views[0]
   const draft = drafts[original.id]
   const view = useMemo(() => mergeView(original, draft), [original, draft])
-  const dirty = JSON.stringify(view) !== JSON.stringify(original)
+  const dirty = view !== original
   const filter = archive ? archiveFilter : view.filter
   const results = useMemo(() => viewResults(p, filter, view.sort, archive), [p, archive, filter, view.sort])
   const items = useMemo(
@@ -101,15 +99,29 @@ export function useDeskState() {
     setPicker(undefined)
   }, [active, view.slice, page])
   useEffect(() => {
-    setSelected((old) => old.filter((id) => items.some((i) => i.id === id)))
+    setSelected((old) => {
+      if (!old.length) return old
+      const available = new Set(items.map((i) => i.id))
+      const kept = old.filter((id) => available.has(id))
+      return kept.length === old.length ? old : kept
+    })
   }, [items])
 
-  function openAI() {
-    if (aiSession()) setAIOpen(true)
-    else setModal({type: 'aiSettings', ask: true})
+  function canAskItem(item: Item) {
+    return (
+      page === 'project' &&
+      !item.archived &&
+      item.kind !== 'Redacted' &&
+      (rows.table?.detailItems ?? rows.visibleItems).some((i) => i.id === item.id)
+    )
   }
-  function openItem(i: Item, comment?: string) {
-    if (i.kind !== 'Redacted') setDrawer(i.id, comment)
+  function openAI(quote?: string) {
+    const top = navigation.panels.at(-1)
+    if (top?.kind === 'ai' && !quote) return navigation.closePanel(top.id)
+    if (top?.kind === 'item' && !canAskItem(top.item)) return
+    if (aiSession() || (!quote && navigation.panels.some((panel) => panel.kind === 'ai')))
+      navigation.openChat(top?.itemId, {quote})
+    else setModal({type: 'aiSettings', ask: {quote}})
   }
   function renameItem(item: Item) {
     if (!p.canUpdate || item.kind === 'Redacted' || item.permissions?.update === false) return
@@ -142,7 +154,7 @@ export function useDeskState() {
     setActive(id)
     remember(base + ':last', id)
     setPage('project')
-    setDrawer(undefined)
+    setDetails(false)
     setPicker(undefined)
   }
   function patch(part: Partial<View>) {
@@ -210,7 +222,7 @@ export function useDeskState() {
     setView(next.id)
   }
   function askView(layout: Layout, clone = false) {
-    const label = layout === 'BOARD_LAYOUT' ? 'Board' : layout === 'ROADMAP_LAYOUT' ? 'Roadmap' : 'Table'
+    const label = layouts[layout]
     prompt({
       title: clone ? 'Duplicate view' : 'New ' + label.toLowerCase() + ' view',
       label: clone ? 'Duplicate view' : 'Create view',
@@ -263,7 +275,7 @@ export function useDeskState() {
     async function execute() {
       await commit(changeMembership(ids, action))
       setSelected([])
-      if (drawer && ids.includes(drawer)) setDrawer(undefined)
+      closeEditors(ids, action)
       setNotice(
         `${ids.length} ${noun} ${action === 'archive' ? 'archived' : action === 'restore' ? 'restored' : 'removed'}`,
       )
@@ -273,7 +285,7 @@ export function useDeskState() {
         title: `Remove ${ids.length} ${noun}?`,
         label: 'Remove from project',
         danger: true,
-        text: 'Issues and pull requests stay in their repositories. Drafts and project field values will be lost.',
+        text: 'Issues and pull requests stay in their repositories. Removing an item closes all its editors and discards unsaved edits, drafts and project field values.',
         accept: execute,
       })
     else void handle(execute)
@@ -299,57 +311,25 @@ export function useDeskState() {
   function fieldDialog(field?: Field) {
     setModal({type: 'field', field})
   }
-  async function saveField(field: Field, link = false, remove = false, baseline?: Field) {
-    const old = baseline ?? (remove ? field : undefined)
-    let saved = field
+  async function saveField(change: FieldChange) {
+    let saved: Field | undefined
     await commit(
       async (out, remote) => {
-        const current = out.fields.find((f) => f.id === old?.id)
-        if (old && !current) throw Error('This field was removed. Refresh the project before editing.')
-        if (old && JSON.stringify(current) !== JSON.stringify(old))
-          throw Error('This field changed. Reopen the editor to see the latest version.')
-        if (remote) {
-          if (remove) await api.deleteField(field.id)
-          else if (link) saved = await api.addIssueField(p.id, field.issueFieldId!)
-          else if (old) await api.updateField(field, old)
-          else saved = await api.newField(p.id, field)
-        } else {
-          saved = {
-            ...field,
-            id: field.id || localId(),
-            options: field.options?.map((o) => ({...o, id: o.id || localId()})),
-          }
-        }
-        if (old) {
-          if (remove) out.fields = out.fields.filter((f) => f.id !== old.id)
-          else out.fields = out.fields.map((f) => (f.id === old.id ? saved : f))
-          if (!remote)
-            for (const i of out.items) {
-              const value = i.values[old.id]
-              if (remove) delete i.values[old.id]
-              else if (saved.options && value) {
-                const valid = String(value)
-                  .split(',')
-                  .filter((id) => saved.options?.some((o) => o.id === id))
-                if (valid.length) i.values[old.id] = valid.join(',')
-                else delete i.values[old.id]
-              }
-            }
-          updateFieldViews(out, remote, old.name, remove ? undefined : saved.name)
-        } else out.fields.push(saved)
+        saved = await changeField(out, remote, change)
       },
-      {forceRefresh: !!old || link},
+      {forceRefresh: change.kind !== 'create'},
     )
-    if (old) {
-      const rename = (v: View) => renameField(v, old.name, remove ? undefined : saved.name)
+    if ('original' in change) {
+      const rename = (v: View) => renameField(v, change.original.name, saved?.name)
       setDrafts((prev) =>
         Object.fromEntries(
           Object.entries(prev).map(([id, v]) => [id, {base: rename(v.base), edited: rename(v.edited)}]),
         ),
       )
-    } else if (!view.fields.includes(saved.name)) patch({fields: [...view.fields, saved.name]})
-    setNotice(remove ? 'Field removed' : old ? 'Field updated' : 'Field added')
-    return true
+    } else if (saved && !view.fields.includes(saved.name)) patch({fields: [...view.fields, saved.name]})
+    setNotice(
+      change.kind === 'remove' ? 'Field removed' : change.kind === 'update' ? 'Field updated' : 'Field added',
+    )
   }
   return {
     ...session,
@@ -366,7 +346,6 @@ export function useDeskState() {
     page,
     setPage,
     archive,
-    original,
     setView,
     patch,
     filter,
@@ -379,21 +358,20 @@ export function useDeskState() {
     chart,
     chartFor,
     selected,
+    selectedIds,
     setSelected,
     slice,
     setSlice,
     modal,
     setModal,
-    aiOpen,
-    setAIOpen,
     openAI,
-    drawer,
-    commentDraft: panel?.comment,
-    setDrawer,
+    canAskItem,
+    ...navigation,
+    details,
+    setDetails,
     picker,
     setPicker,
     membership,
-    openItem,
     renameItem,
     edit,
     add,

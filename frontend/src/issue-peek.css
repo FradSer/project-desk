@@ -1,0 +1,109 @@
+.issuePeek {
+  position: fixed;
+  container-type: inline-size;
+  z-index: 48;
+  width: min(332px, 100vw - 20px);
+  max-height: calc(100dvh - 20px);
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--desk-overlay);
+  color: var(--fgColor-default);
+  border: 1px solid var(--borderColor-default);
+  box-shadow: var(--shadow-floating-large);
+  font-size: 13px;
+  text-align: left;
+  user-select: text;
+}
+.peekBody {
+  padding: 14px 16px;
+}
+.peekRepo,
+.peekMeta,
+.peekActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+.peekRepo {
+  font-variant-numeric: tabular-nums;
+}
+.peekMeta {
+  margin-top: 12px;
+  min-height: 22px;
+}
+.peekMeta .truncate {
+  max-width: 90px;
+}
+.issuePeek h3,
+.issuePeek p {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.issuePeek h3 {
+  font-size: 15px;
+  line-height: 21px;
+  margin: 8px 0 0;
+  font-weight: 600;
+  letter-spacing: -0.1px;
+}
+.issuePeek p {
+  margin: 6px 0 0;
+  line-height: 19px;
+  color: var(--fgColor-muted);
+}
+.peekActions {
+  padding: 6px 8px;
+  justify-content: space-between;
+  border-top: 1px solid var(--borderColor-muted);
+}
+.peekActions button:last-child {
+  margin-left: auto;
+}
+.peekActions kbd {
+  margin-left: 5px;
+  line-height: 1.2;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--fgColor-muted);
+  border: 0;
+  box-shadow: none;
+  background: none;
+  padding: 0;
+}
+[data-peeking] {
+  background: var(--bgColor-accent-muted);
+  border-radius: 4px;
+}
+.card .peekToggle {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  height: 22px;
+  width: 24px;
+  margin-block: -1px;
+  color: var(--fgColor-muted);
+  border-radius: 5px;
+}
+.card .peekToggle:hover,
+.card .peekToggle:focus-visible {
+  color: var(--fgColor-default);
+  background: var(--desk-hover);
+}
+@media (hover: hover) and (pointer: fine) {
+  .card:not(:hover, :focus-within) .peekToggle:not([data-peeking]),
+  .detail-heading:not(:hover, :focus-within) .contextEdit,
+  .detail-post:not(:hover, :focus-within) .contextEdit {
+    opacity: 0;
+  }
+}
+@container (max-width:292px) {
+  .peekActions kbd {
+    display: none;
+  }
+}

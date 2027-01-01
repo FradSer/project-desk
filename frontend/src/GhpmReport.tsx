@@ -1,20 +1,25 @@
 import {Button, IconButton} from '@primer/react'
 import {CheckIcon, XIcon} from '@primer/octicons-react'
+import type {useThreads} from './aiThreads'
 import {useDesk} from './desk'
 import {ghpmFilter, matchingViews, projectHealth, type GhpmCommand} from './ghpm'
 import {layouts} from './project'
 import {Face, ItemIcon, LayoutIcon, tint} from './ui'
 
-function Health({filter}: {filter: string}) {
-  const {p, items, visibleItems, selected, openItem} = useDesk()
-  const {status, total, open, owners, unassigned} = projectHealth(p, visibleItems, selected, filter)
+type Chat = ReturnType<typeof useThreads>
+
+function Health({filter, chat}: {filter: string; chat: Chat}) {
+  const {p, items, openItem} = useDesk()
+  const {selected} = chat
+  const {status, total, open, owners, unassigned} = projectHealth(p, chat.items, selected, filter)
   const size = selected.length || items.length
   const choices = p.fields.find((f) => f.name === 'Status')?.options
   const color = (name: string) => tint(choices?.find((o) => o.name === name)?.color)
   return (
     <>
       <div className="caption">
-        {total} of {size} {selected.length ? 'selected' : 'matching'} items visible{filter && ' · ' + filter}
+        {total} of {size} {selected.length ? 'selected' : 'matching'} {size === 1 ? 'item' : 'items'} visible
+        {filter && ' · ' + filter}
       </div>
       <div className="ghpmCounts">
         <span>
@@ -74,15 +79,7 @@ function Health({filter}: {filter: string}) {
   )
 }
 
-export function GhpmReport({
-  command,
-  close,
-  restart,
-}: {
-  command: GhpmCommand
-  close: () => void
-  restart: () => void
-}) {
+export function GhpmReport({command, chat, close}: {command: GhpmCommand; chat: Chat; close: () => void}) {
   const {p, view, setView, changeFilter} = useDesk()
   const {id, name, argument} = command
   const views = matchingViews(p.views, id === 'ghpm-view' ? argument : '')
@@ -90,7 +87,6 @@ export function GhpmReport({
   function change(apply: () => void) {
     apply()
     close()
-    restart()
   }
   return (
     <section className="aiSkills ghpmReport" aria-label={name}>
@@ -100,7 +96,7 @@ export function GhpmReport({
         <IconButton size="small" icon={XIcon} variant="invisible" aria-label="Close report" onClick={close} />
       </div>
       {id === 'ghpm-status' ? (
-        <Health filter={filter} />
+        <Health filter={filter} chat={chat} />
       ) : (
         <>
           {id === 'ghpm-init' && (

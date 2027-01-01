@@ -1,11 +1,11 @@
-import {useState, type DragEvent} from 'react'
+import {useMemo, useState, type DragEvent} from 'react'
 import {Button, CounterLabel, IconButton} from '@primer/react'
 import {ArchiveIcon, EyeClosedIcon, EyeIcon, FilterIcon, GearIcon, PlusIcon, XIcon} from '@primer/octicons-react'
 import {changeMembership} from './actions'
 import {groupValue, moveCard, placement} from './grouping'
 import {displayValues} from './filters'
-import {editable, pickFields, qualifier} from './project'
-import {boardRows} from './viewRows'
+import {editable, qualifier} from './project'
+import {boardRows, toggleSelection} from './viewRows'
 import {useDesk} from './desk'
 import type {Field, Item} from './model'
 import {anchorAt, Empty, Face, ItemIcon, Menu, Pill, tint} from './ui'
@@ -18,21 +18,17 @@ function toggleFilter(filter: string, name: string, value: string) {
   return (current.includes(term) ? current.replace(term, ' ') : current + term.trim()).trim()
 }
 
-function Card({item: i, column, dragging}: {item: Item; column: Field; dragging: boolean}) {
-  const {p, view, openItem, filter, changeFilter, selected, setSelected, edit} = useDesk()
-  const pick = () => setSelected((s) => (s.includes(i.id) ? s.filter((id) => id !== i.id) : [...s, i.id]))
+function Card({item: i, fields, dragging}: {item: Item; fields: Field[]; dragging: boolean}) {
+  const {p, view, openItem, filter, changeFilter, selectedIds, setSelected, edit} = useDesk()
+  const pick = () => setSelected((s) => toggleSelection(s, i.id))
   const apply = (name: string, value: string) => changeFilter(toggleFilter(filter, name, value))
-  const fields = pickFields(p, view)
   const showAssignees = view.fields.includes('Assignees')
   const repo = i.repo?.nameWithOwner
   const repoName = view.fields.includes('Repository') ? repo : repo?.split('/').pop()
-  const chips = fields
-    .filter((f) => !['Assignees', 'Title', 'Repository', column.name].includes(f.name))
-    .map((f) => ({f, vals: displayValues(i, f.name, p.fields)}))
-    .filter((c) => c.vals.length)
+  const chips = fields.map((f) => ({f, vals: displayValues(i, f.name, [f])})).filter((c) => c.vals.length)
   return (
     <article
-      className={`card ${dragging ? 'dragging' : ''} ${selected.includes(i.id) ? 'chosen' : ''}`}
+      className={`card ${dragging ? 'dragging' : ''} ${selectedIds.has(i.id) ? 'chosen' : ''}`}
       tabIndex={0}
       onKeyDown={(e) => {
         if (e.target === e.currentTarget) {
@@ -56,6 +52,18 @@ function Card({item: i, column, dragging}: {item: Item; column: Field; dragging:
           {i.number ? ' #' + i.number : ''}
         </span>
         <span className="grow" />
+        {i.kind !== 'Redacted' && (
+          <button
+            className="plain peekToggle"
+            data-peek={i.id}
+            data-peek-button=""
+            aria-expanded="false"
+            aria-keyshortcuts="Space"
+            aria-label={'Preview ' + (i.number ? '#' + i.number : 'draft')}
+          >
+            <EyeIcon />
+          </button>
+        )}
         <RowActions item={i} select={pick} />
         {showAssignees &&
           i.assignees.slice(0, 4).map((a) => (
@@ -121,15 +129,17 @@ export function Board() {
     useDesk()
   const [drag, setDrag] = useState<{id: string; column: string; lane: string}>(),
     [hover, setHover] = useState('')
-  const moving = drag && items.find((item) => item.id === drag.id)
-  const current = moving ? boardRows(p, view, items, moving) : board
+  const current = useMemo(() => {
+    const moving = drag && items.find((item) => item.id === drag.id)
+    return moving ? boardRows(p, view, items, moving) : board
+  }, [p, view, items, drag, board])
   if (!current)
     return (
       <Empty title="Choose a single-select field to organize cards">
         {p.canUpdate && <Button onClick={() => fieldDialog()}>Add field</Button>}
       </Empty>
     )
-  const {column, lane, lanes, columns} = current
+  const {column, lane, lanes, columns, cardFields} = current
   const canManage = p.canUpdate && !column.isIssueField
   const canWrite = p.canUpdate && !writing
   const hidden = view.hidden || []
@@ -326,7 +336,7 @@ export function Board() {
                       >
                         <Card
                           item={item}
-                          column={column}
+                          fields={cardFields}
                           dragging={drag?.id === item.id && drag.lane === g.name}
                         />
                       </div>

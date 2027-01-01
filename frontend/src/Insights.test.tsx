@@ -2,7 +2,6 @@ import {expect, test} from 'bun:test'
 import {renderToStaticMarkup} from 'react-dom/server'
 import {sample} from './demo'
 import {Insights, readCharts, timeline} from './Insights'
-import {Markdown, projectChanges} from './ProjectPanels'
 
 test('Burn up keeps the opening balance and counts completed issues and merged pull requests only', () => {
   const date = (n: number) => new Date(2024, 2, n, 23, 59).toISOString()
@@ -58,24 +57,9 @@ test('Generated charts inherit text groups, measures and filters, and skip archi
   const item = {...p.items[0], values: {notes: 'Review', points: 0.0001}}
   p.items = [item, {...item, archived: true}, {...item, kind: 'Redacted'}, {...item, state: 'CLOSED'}]
   const view = {...p.views[0], group: 'Notes', sum: 'Estimate', filter: 'is:open'}
-  const html = renderToStaticMarkup(<Insights project={p} view={view} live={false} openGitHub={() => {}} />)
+  const html = renderToStaticMarkup(<Insights project={p} view={view} />)
   expect(html).toContain('<th>Notes</th>')
   expect(html).toContain('<th>Sum of Estimate</th>')
   expect(html).toContain('<td>Review</td>')
   expect(html).toContain('<td>' + (0.0001).toLocaleString(undefined, {maximumSignificantDigits: 12}) + '</td>')
-})
-
-test('Project edits preserve unrelated refreshed fields and reject changes to the same field', () => {
-  const edits = {title: {original: 'Old', value: ' New '}, readme: {original: 'A', value: 'B'}}
-  expect(projectChanges({title: 'Old', readme: 'B', shortDescription: 'Remote'}, edits)).toEqual({title: 'New'})
-  expect(() => projectChanges({title: 'Old', readme: 'Remote'}, edits)).toThrow('changed')
-})
-
-test('Markdown renders GFM and HTTPS links without loading images or executing embedded HTML', () => {
-  const source =
-    '~~done~~ [link](https://example.com) ![image](https://example.com/img) [unsafe](http://example.com) <script>x</script>'
-  const html = renderToStaticMarkup(<Markdown>{source}</Markdown>)
-  expect(html).toContain('<del>done</del>')
-  expect(html).toContain('target="_blank" rel="noreferrer"')
-  expect(html).not.toMatch(/<img|<script|http:\/\//)
 })

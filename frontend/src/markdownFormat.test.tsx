@@ -1,7 +1,7 @@
 import {expect, test} from 'bun:test'
 import {renderToStaticMarkup} from 'react-dom/server'
 import {formatMarkdown, type Format} from './markdownFormat'
-import {MarkdownEditor} from './ProjectPanels'
+import {Markdown, MarkdownEditor} from './Markdown'
 
 function toggle(format: Format, value: string, start = 0, end = value.length) {
   const next = formatMarkdown(value, start, end, format)
@@ -49,4 +49,13 @@ test('Editor renders a labelled toolbar with non-submit actions and respects rea
   expect(html).not.toContain('type="submit"')
   expect(editor({readOnly: true})).not.toContain('role="toolbar"')
   expect(editor({disabled: true}).match(/aria-disabled="true"/g)).toHaveLength(9)
+})
+
+test('Markdown renders GFM and HTTPS links without loading images or executing embedded HTML', () => {
+  const source =
+    '~~done~~ [link](https://example.com) ![image](https://example.com/img) [unsafe](http://example.com) <script>x</script>'
+  const html = renderToStaticMarkup(<Markdown>{source}</Markdown>)
+  expect(html).toContain('<del>done</del>')
+  expect(html).toContain('target="_blank" rel="noreferrer"')
+  expect(html).not.toMatch(/<img|<script|http:\/\//)
 })

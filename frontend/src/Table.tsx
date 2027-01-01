@@ -1,12 +1,4 @@
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type DragEvent,
-  type KeyboardEvent,
-  type PointerEvent,
-  type ReactNode,
-} from 'react'
+import {useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent} from 'react'
 import {Button, CounterLabel, IconButton} from '@primer/react'
 import {
   ArchiveIcon,
@@ -22,9 +14,10 @@ import {
   IssueDraftIcon,
   IssueOpenedIcon,
   KebabHorizontalIcon,
-  LinkExternalIcon,
+  MarkGithubIcon,
   MoveToBottomIcon,
   MoveToTopIcon,
+  PencilIcon,
   PlusIcon,
   RepoIcon,
   SortAscIcon,
@@ -41,9 +34,24 @@ import {useDesk} from './desk'
 import {anchorAt, Empty, ItemIcon, Menu, type Action} from './ui'
 import {FieldCell} from './Cells'
 import {PartialWriteError} from './githubWrite'
+import {selectRows, type RowAnchor} from './viewRows'
 
-export function RowActions({item: i, anchor, select}: {item: Item; anchor?: ReactNode; select?: () => void}) {
-  const {p, live, view, setModal, openItem, renameItem, membership, commit, handle, add, copy, archive} = useDesk()
+export function RowActions({item: i, select}: {item: Item; select: () => void}) {
+  const {
+    p,
+    live,
+    view,
+    setModal,
+    openItem,
+    openGitHub,
+    renameItem,
+    membership,
+    commit,
+    handle,
+    add,
+    copy,
+    archive,
+  } = useDesk()
   const move = (after: string | null) => handle(() => commit(updateItems([i.id], [], after)))
   const canMove = p.canUpdate && !archive && !view.sort.length
   return (
@@ -52,21 +60,26 @@ export function RowActions({item: i, anchor, select}: {item: Item; anchor?: Reac
       align="start"
       anchor={
         <button className="plain iconPlain rowActions" aria-label={`Actions for ${i.title}`}>
-          {anchor ?? <KebabHorizontalIcon />}
+          <KebabHorizontalIcon />
         </button>
       }
       items={[
         {label: 'Open item', icon: <IssueOpenedIcon />, run: () => openItem(i), disabled: i.kind === 'Redacted'},
         p.canUpdate &&
           i.kind !== 'Redacted' &&
-          i.permissions?.update !== false && {label: 'Edit title', run: () => renameItem(i), keyHint: 'F2'},
+          i.permissions?.update !== false && {
+            label: 'Edit title',
+            icon: <PencilIcon />,
+            run: () => renameItem(i),
+            keyHint: 'F2',
+          },
         !!i.url && {
           label: 'View on GitHub',
-          icon: <LinkExternalIcon />,
-          run: () => window.open(i.url, '_blank', 'noopener,noreferrer'),
+          icon: <MarkGithubIcon />,
+          run: () => openGitHub(i.url!),
         },
         {label: i.url ? 'Copy link' : 'Copy title', icon: <CopyIcon />, run: () => copy(i.url || i.title)},
-        !!select && {label: 'Select item', icon: <CheckboxIcon />, run: select},
+        {label: 'Select item', icon: <CheckboxIcon />, run: select},
         p.canUpdate &&
           i.kind === 'DraftIssue' && {
             label: 'Convert to issue',
@@ -181,9 +194,9 @@ export function QuickAdd() {
 }
 
 export function Selection() {
-  const {p, items, selected, setSelected, edit, membership, archive, view, copy} = useDesk()
+  const {p, items, selected, selectedIds, setSelected, edit, membership, archive, view, copy} = useDesk()
   if (!selected.length) return null
-  const rows = items.filter((i) => selected.includes(i.id))
+  const rows = items.filter((i) => selectedIds.has(i.id))
   const fields = p.fields.filter((f) => writableTypes.includes(f.type) && rows.every((i) => editable(f, i)))
   return (
     <div className="selection">
@@ -332,7 +345,6 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
     items,
     table,
     expanded,
-    collapsed,
     toggleItem,
     toggleGroup,
     openItem,
@@ -340,7 +352,7 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
     patch,
     handle,
     commit,
-    selected,
+    selectedIds,
     setSelected,
     archive,
     changeFilter,
@@ -351,7 +363,7 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
   } = useDesk()
   const [over, setOver] = useState<string>()
   const [viewport, setViewport] = useState(() => window.innerWidth)
-  const last = useRef<string | undefined>(undefined)
+  const last = useRef<RowAnchor>(undefined)
   const container = useRef<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
     const el = container.current
@@ -362,7 +374,9 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
     return () => observer.disconnect()
   }, [])
   if (!table) return null
-  const {group, rows, order, cols} = table
+  const {group, rows: groups, order, cols, byRow} = table
+  const [head, ...fields] = cols
+  if (!head) return <Empty title="No fields available" />
   const widths = cols.map((f, i) => {
     // Leave enough of the scrollable area visible even after resizing the window.
     if (!i)
@@ -378,20 +392,10 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
   const canDrag = !archive && p.canUpdate && !writing && !view.sort.length && !group
   const width = widths.reduce((s, v) => s + v, 42)
   const grid = widths.map((w) => w + 'px').join(' ') + ' 1fr'
-  const head = cols[0]
-  let position = 0
-  const selectedSet = new Set(selected)
-  function select(id: string, shift = false) {
-    const start = order.indexOf(last.current || ''),
-      end = order.indexOf(id)
-    setSelected((old) =>
-      shift && start !== -1
-        ? [...new Set([...old, ...order.slice(Math.min(start, end), Math.max(start, end) + 1)])]
-        : old.includes(id)
-          ? old.filter((v) => v !== id)
-          : [...old, id],
-    )
-    last.current = id
+  function select(index: number, shift = false) {
+    const anchor = shift ? last.current : undefined
+    last.current = {index, id: order[index]}
+    setSelected((old) => selectRows(old, order, index, anchor))
   }
   function moveColumn(from: number, to: number) {
     const fields = [...view.fields]
@@ -404,35 +408,34 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
     if (!cell) return
     const col = Number(cell.dataset.col),
       row = Number(cell.dataset.row)
+    const item = byRow[row]
+    const meta = e.metaKey || e.ctrlKey
     if (e.key === 'F2' && p.canUpdate && !writing) {
       e.preventDefault()
-      const item = items.find((i) => i.id === order[row])
-      if (!col && item) renameItem(item)
+      if (!col) renameItem(item)
       else cell.querySelector<HTMLButtonElement>('.fieldControl')?.click()
       return
     }
     if (e.key === ' ' && e.shiftKey) {
       e.preventDefault()
-      select(order[row])
+      select(row)
       return
     }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+    if (meta && e.key.toLowerCase() === 'a') {
       e.preventDefault()
       setSelected([...new Set(order)])
       return
     }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
-      const i = items.find((it) => it.id === order[row])
-      if (!i) return
+    if (meta && e.key.toLowerCase() === 'c') {
       e.preventDefault()
       void copy(
-        selectedSet.has(i.id)
+        selectedIds.has(item.id)
           ? exportTSV(
-              items.filter((row) => selectedSet.has(row.id)),
+              items.filter((row) => selectedIds.has(row.id)),
               view.fields,
               p.fields,
             )
-          : displayValues(i, cols[col].name, p.fields).join(', '),
+          : displayValues(item, cols[col].name, p.fields).join(', '),
       )
       return
     }
@@ -468,7 +471,6 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
         : id
     void handle(() => commit(updateItems([from], [], after)))
   }
-  if (!head) return <Empty title="No fields available" />
   return (
     <div
       role="grid"
@@ -495,14 +497,14 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
             )}
           </div>
         </div>
-        {rows.map(({name, rows, items: members, initial}) => (
+        {groups.map(({name, rows, offset, count, initial, label, folded}) => (
           <div role="rowgroup" key={name}>
             {group && (
               <div className="groupHead">
-                <button className="plain inline" onClick={() => toggleGroup(name)}>
-                  {collapsed.has(name) ? <ChevronRightIcon /> : <ChevronDownIcon />}
-                  <strong>{name || 'No ' + group}</strong>
-                  <CounterLabel>{members.length}</CounterLabel>
+                <button className="plain inline" aria-expanded={!folded} onClick={() => toggleGroup(name)}>
+                  {folded ? <ChevronRightIcon /> : <ChevronDownIcon />}
+                  <strong>{label}</strong>
+                  <CounterLabel>{count}</CounterLabel>
                 </button>
                 <button
                   className="subtleAction"
@@ -512,7 +514,7 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
                 </button>
                 {p.canUpdate && initial && (
                   <IconButton
-                    aria-label={'Add item to ' + (name || 'No ' + group)}
+                    aria-label={'Add item to ' + label}
                     size="small"
                     variant="invisible"
                     icon={PlusIcon}
@@ -522,99 +524,98 @@ export function Table({showFields}: {showFields: (el: HTMLElement) => void}) {
                 )}
               </div>
             )}
-            {(!group || !collapsed.has(name)) &&
-              rows.map(({item: i, depth, expandable}) => {
-                const index = position++,
-                  checked = selectedSet.has(i.id)
-                const common = {tabIndex: -1, 'data-row': index, role: 'gridcell'}
-                return (
+            {rows.map(({item: i, depth, expandable}, j) => {
+              const index = offset + j,
+                checked = selectedIds.has(i.id)
+              const common = {tabIndex: -1, 'data-row': index, role: 'gridcell'}
+              return (
+                <div
+                  role="row"
+                  aria-selected={checked}
+                  className={`gridLine dataRow ${checked ? 'checked' : ''} ${over === i.id ? 'dragOver' : ''}`}
+                  key={i.id}
+                  onDragOver={(e) => {
+                    if (canDrag && e.dataTransfer.types.includes(dragType)) {
+                      e.preventDefault()
+                      setOver(i.id)
+                    }
+                  }}
+                  onDrop={(e) => drop(e, i.id)}
+                  onDragEnd={() => setOver(undefined)}
+                >
                   <div
-                    role="row"
-                    aria-selected={checked}
-                    className={`gridLine dataRow ${checked ? 'checked' : ''} ${over === i.id ? 'dragOver' : ''}`}
-                    key={i.id}
-                    onDragOver={(e) => {
-                      if (canDrag && e.dataTransfer.types.includes(dragType)) {
-                        e.preventDefault()
-                        setOver(i.id)
-                      }
+                    {...common}
+                    tabIndex={index === 0 ? 0 : -1}
+                    data-col={0}
+                    className="td pinned titleCell"
+                    onClick={(e) => {
+                      if (e.currentTarget === e.target) e.currentTarget.focus()
                     }}
-                    onDrop={(e) => drop(e, i.id)}
-                    onDragEnd={() => setOver(undefined)}
                   >
                     <div
-                      {...common}
-                      tabIndex={index === 0 ? 0 : -1}
-                      data-col={0}
-                      className="td pinned titleCell"
-                      onClick={(e) => {
-                        if (e.currentTarget === e.target) e.currentTarget.focus()
+                      className="gutter"
+                      draggable={canDrag}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(dragType, i.id)
+                        e.dataTransfer.effectAllowed = 'move'
                       }}
                     >
-                      <div
-                        className="gutter"
-                        draggable={canDrag}
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData(dragType, i.id)
-                          e.dataTransfer.effectAllowed = 'move'
-                        }}
-                      >
-                        {canDrag && (
-                          <span className="dragHandle" title="Drag to reorder">
-                            <GrabberIcon size={14} />
-                          </span>
-                        )}
-                        <button
-                          className="rowNum"
-                          aria-label={`Select row ${index + 1}`}
-                          aria-pressed={checked}
-                          onClick={(e) => select(i.id, e.shiftKey)}
-                        >
-                          {checked ? <CheckboxIcon size={16} /> : index + 1}
-                        </button>
-                        <RowActions item={i} select={() => select(i.id)} />
-                      </div>
-                      <span className="treeSpace" style={{marginLeft: depth * 18}}>
-                        {expandable && (
-                          <button
-                            className="iconPlain"
-                            aria-expanded={expanded.has(i.id)}
-                            aria-label={`${expanded.has(i.id) ? 'Collapse' : 'Expand'} ${i.title}`}
-                            onClick={() => toggleItem(i.id)}
-                          >
-                            {expanded.has(i.id) ? <ChevronDownIcon /> : <ChevronRightIcon />}
-                          </button>
-                        )}
-                      </span>
-                      <ItemIcon item={i} />
+                      {canDrag && (
+                        <span className="dragHandle" title="Drag to reorder">
+                          <GrabberIcon size={14} />
+                        </span>
+                      )}
                       <button
-                        disabled={i.kind === 'Redacted'}
-                        className="plain itemTitle truncate"
-                        title={i.title}
-                        onClick={(e) => (e.shiftKey || e.metaKey ? select(i.id, e.shiftKey) : openItem(i))}
+                        className="rowNum"
+                        aria-label={`Select row ${index + 1}`}
+                        aria-pressed={checked}
+                        onClick={(e) => select(index, e.shiftKey)}
                       >
-                        {i.title}
+                        {checked ? <CheckboxIcon size={16} /> : index + 1}
                       </button>
-                      {i.number && <span className="number">#{i.number}</span>}
-                      {p.canUpdate && i.kind === 'Issue' && i.permissions?.metadata !== false && !archive && (
+                      <RowActions item={i} select={() => select(index)} />
+                    </div>
+                    <span className="treeSpace" style={{marginLeft: depth * 18}}>
+                      {expandable && (
                         <button
-                          className="addChild iconPlain"
-                          aria-label={'Add sub-issue to ' + i.title}
-                          onClick={() => add({parent: i, mode: 'child'})}
+                          className="iconPlain"
+                          aria-expanded={expanded.has(i.id)}
+                          aria-label={`${expanded.has(i.id) ? 'Collapse' : 'Expand'} ${i.title}`}
+                          onClick={() => toggleItem(i.id)}
                         >
-                          <PlusIcon size={14} />
+                          {expanded.has(i.id) ? <ChevronDownIcon /> : <ChevronRightIcon />}
                         </button>
                       )}
-                    </div>
-                    {cols.slice(1).map((f, j) => (
-                      <div {...common} key={f.id} data-col={j + 1} className="td">
-                        <FieldCell field={f} item={i} />
-                      </div>
-                    ))}
-                    <div className="td tail" />
+                    </span>
+                    <ItemIcon item={i} />
+                    <button
+                      disabled={i.kind === 'Redacted'}
+                      className="plain itemTitle truncate"
+                      title={i.title}
+                      onClick={(e) => (e.shiftKey || e.metaKey ? select(index, e.shiftKey) : openItem(i))}
+                    >
+                      {i.title}
+                    </button>
+                    {i.number && <span className="number">#{i.number}</span>}
+                    {p.canUpdate && i.kind === 'Issue' && i.permissions?.metadata !== false && !archive && (
+                      <button
+                        className="addChild iconPlain"
+                        aria-label={'Add sub-issue to ' + i.title}
+                        onClick={() => add({parent: i, mode: 'child'})}
+                      >
+                        <PlusIcon size={14} />
+                      </button>
+                    )}
                   </div>
-                )
-              })}
+                  {fields.map((f, j) => (
+                    <div {...common} key={f.id} data-col={j + 1} className="td">
+                      <FieldCell field={f} item={i} />
+                    </div>
+                  ))}
+                  <div className="td tail" />
+                </div>
+              )
+            })}
           </div>
         ))}
         {!items.length && (

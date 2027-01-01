@@ -24,7 +24,7 @@ export function AISettingsDialog({
   reset,
   setup,
   busy,
-}: Close & {reset: ResetAI; setup: boolean; busy: boolean}) {
+}: Close & {reset: ResetAI; setup?: {quote?: string}; busy: boolean}) {
   const url = useRef<HTMLInputElement>(null)
   const [config, setConfig] = useState<AISettings>(savedAI)
   const [seenHistory, setSeenHistory] = useState(config.keepChat)
@@ -43,9 +43,10 @@ export function AISettingsDialog({
     drafts.current[provider] = {baseURL: config.baseURL, model: config.model}
     const choice = {...preset(next), ...drafts.current[next]}
     setManual(!listedModel(choice))
-    setConfig({...config, ...choice})
+    setConfig({...config, ...choice, autoSummaries: false})
   }
-  const {handle, setNotice, setAIOpen, prompt} = useDesk()
+  const {handle, setNotice, closeChats, openChat, panels, prompt} = useDesk()
+  const itemId = panels.at(-1)?.itemId
   function checkHistory(error: unknown): never {
     if (error instanceof AIHistoryChanged) {
       setSeenHistory(error.keepChat)
@@ -56,7 +57,7 @@ export function AISettingsDialog({
   function disconnect() {
     const clear = async () => {
       await disconnectAI(reset, seenHistory).catch(checkHistory)
-      setAIOpen(false)
+      closeChats()
       setNotice('AI disconnected')
     }
     if (seenHistory) {
@@ -76,7 +77,7 @@ export function AISettingsDialog({
   }
   async function save() {
     await configureAI(config, key.current?.value || '', reset, seenHistory).catch(checkHistory)
-    if (setup) setAIOpen(true)
+    if (setup) openChat(itemId, setup)
     else setNotice('AI settings saved')
   }
   return (
@@ -108,7 +109,7 @@ export function AISettingsDialog({
             ref={url}
             placeholder="http://127.0.0.1:11434/v1"
             value={config.baseURL}
-            onChange={(e) => setConfig({...config, baseURL: e.target.value})}
+            onChange={(e) => setConfig({...config, baseURL: e.target.value, autoSummaries: false})}
             spellCheck={false}
           />
           <span className="caption">Use an OpenAI-compatible Chat Completions base URL.</span>
@@ -122,7 +123,7 @@ export function AISettingsDialog({
             value={manual ? '' : config.model}
             onChange={(e) => {
               setManual(!e.target.value)
-              setConfig({...config, model: e.target.value})
+              setConfig({...config, model: e.target.value, autoSummaries: false})
             }}
           >
             {models.map(({id, name}) => (
@@ -143,7 +144,7 @@ export function AISettingsDialog({
             value={config.model}
             placeholder="Model ID"
             spellCheck={false}
-            onChange={(e) => setConfig({...config, model: e.target.value})}
+            onChange={(e) => setConfig({...config, model: e.target.value, autoSummaries: false})}
           />
         </label>
       )}
@@ -183,6 +184,14 @@ export function AISettingsDialog({
         <label className="pp-row">
           <input
             type="checkbox"
+            checked={!!config.autoSummaries}
+            onChange={(e) => setConfig({...config, autoSummaries: e.target.checked})}
+          />
+          Automatically send the saved title and description to this model for a summary when I open an item
+        </label>
+        <label className="pp-row">
+          <input
+            type="checkbox"
             checked={config.keepChat}
             onChange={(e) => setConfig({...config, keepChat: e.target.checked})}
           />
@@ -198,7 +207,7 @@ export function AISettingsDialog({
             className="textLink"
             onClick={() => {
               close()
-              setAIOpen(true)
+              openChat(itemId, setup)
             }}
           >
             Use local skills without a model

@@ -53,116 +53,124 @@ export function ViewTabs() {
     active.current?.scrollIntoView({block: 'nearest', inline: 'nearest'})
   }, [view.id])
   return (
-    <div
-      className="viewsStrip"
-      role="tablist"
-      aria-label="Project views"
-      onKeyDown={(e) => {
-        if (!['ArrowLeft', 'ArrowRight'].includes(e.key) || !(e.target as HTMLElement).matches('[role=tab]'))
-          return
-        const next = (index + p.views.length + (e.key === 'ArrowRight' ? 1 : -1)) % p.views.length
-        e.preventDefault()
-        setView(p.views[next].id)
-        requestAnimationFrame(() => active.current?.querySelector('button')?.focus())
-      }}
-    >
-      {p.views.map((v, j) => {
-        const selected = v.id === view.id,
-          Icon = LayoutIcon[selected ? view.layout : v.layout] || TableIcon
-        return (
-          <div
-            key={v.id}
-            ref={selected ? active : undefined}
-            className={'viewTab' + (selected ? ' current' : '')}
-            draggable
-            onDragStart={(e) => {
-              e.dataTransfer.setData('application/x-desk-tab', String(j))
-              e.dataTransfer.effectAllowed = 'move'
-            }}
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes('application/x-desk-tab')) e.preventDefault()
-            }}
-            onDrop={(e) => {
-              const from = e.dataTransfer.getData('application/x-desk-tab')
-              if (from !== '') {
-                e.preventDefault()
-                reorder(+from, j)
-              }
-            }}
-          >
-            <button
-              className="plain inline"
-              role="tab"
-              aria-selected={selected}
-              tabIndex={selected ? 0 : -1}
-              onClick={() => setView(v.id)}
-            >
-              <Icon />
-              {v.name}
-            </button>
-            {selected && (
-              <Menu
-                label={'View options for ' + v.name}
-                align="start"
-                anchor={
-                  <button className="plain tabCaret" aria-label={'View options for ' + v.name}>
-                    <ChevronDownIcon size={12} />
-                  </button>
+    <div className="viewsBar">
+      <div
+        className="viewsStrip"
+        role="tablist"
+        aria-label="Project views"
+        onKeyDown={(e) => {
+          if (
+            !['ArrowLeft', 'ArrowRight'].includes(e.key) ||
+            !(e.target as HTMLElement).matches('[role=tab]')
+          )
+            return
+          const next = (index + p.views.length + (e.key === 'ArrowRight' ? 1 : -1)) % p.views.length
+          e.preventDefault()
+          setView(p.views[next].id)
+          requestAnimationFrame(() => active.current?.querySelector('button')?.focus())
+        }}
+      >
+        {p.views.map((v, j) => {
+          const selected = v.id === view.id,
+            Icon = LayoutIcon[selected ? view.layout : v.layout] || TableIcon
+          return (
+            <div
+              key={v.id}
+              ref={selected ? active : undefined}
+              className={'viewTab' + (selected ? ' current' : '')}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData('application/x-desk-tab', String(j))
+                e.dataTransfer.effectAllowed = 'move'
+              }}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('application/x-desk-tab')) e.preventDefault()
+              }}
+              onDrop={(e) => {
+                const from = e.dataTransfer.getData('application/x-desk-tab')
+                if (from !== '') {
+                  e.preventDefault()
+                  reorder(+from, j)
                 }
-                items={[
-                  p.canUpdate && {
-                    label: 'Rename view',
-                    icon: <PencilIcon />,
-                    run: () => prompt({title: 'Rename view', label: 'Rename', input: v.name, accept: saveView}),
-                  },
-                  {
-                    label: 'Move left',
-                    icon: <ArrowLeftIcon />,
-                    disabled: !index,
-                    run: () => reorder(index, index - 1),
-                    keyHint: live ? 'Local' : '',
-                  },
-                  {
-                    label: 'Move right',
-                    icon: <ArrowRightIcon />,
-                    disabled: index === p.views.length - 1,
-                    run: () => reorder(index, index + 1),
-                    keyHint: live ? 'Local' : '',
-                  },
-                  p.canUpdate && {
-                    label: 'Duplicate view',
-                    icon: <CopyIcon />,
-                    run: () => askView(view.layout, true),
-                  },
-                  p.canUpdate && {
-                    label: 'Delete view',
-                    icon: <TrashIcon />,
-                    danger: true,
-                    disabled: p.views.length === 1,
-                    run: removeView,
-                  },
-                  'divider',
-                  live && {
-                    label: 'Copy link to view',
-                    icon: <CopyIcon />,
-                    run: () => copy(p.url + '/views/' + v.number),
-                  },
-                  {label: 'Generate chart', icon: <GraphIcon />, run: () => chartFor(view)},
-                  {label: 'Export view data', icon: <DownloadIcon />, run: () => handle(exportData)},
-                ]}
-              />
-            )}
-          </div>
-        )
-      })}
+              }}
+            >
+              <button
+                className="plain inline"
+                role="tab"
+                aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setView(v.id)}
+              >
+                <Icon />
+                <span className="truncate" title={v.name}>
+                  {v.name}
+                </span>
+              </button>
+              {selected && (
+                <Menu
+                  label={'View options for ' + v.name}
+                  align="start"
+                  anchor={
+                    <button className="plain tabCaret" aria-label={'View options for ' + v.name}>
+                      <ChevronDownIcon size={12} />
+                    </button>
+                  }
+                  items={[
+                    p.canUpdate && {
+                      label: 'Rename view',
+                      icon: <PencilIcon />,
+                      run: () =>
+                        prompt({title: 'Rename view', label: 'Rename', input: v.name, accept: saveView}),
+                    },
+                    {
+                      label: 'Move left',
+                      icon: <ArrowLeftIcon />,
+                      disabled: !index,
+                      run: () => reorder(index, index - 1),
+                      keyHint: live ? 'Local' : '',
+                    },
+                    {
+                      label: 'Move right',
+                      icon: <ArrowRightIcon />,
+                      disabled: index === p.views.length - 1,
+                      run: () => reorder(index, index + 1),
+                      keyHint: live ? 'Local' : '',
+                    },
+                    p.canUpdate && {
+                      label: 'Duplicate view',
+                      icon: <CopyIcon />,
+                      run: () => askView(view.layout, true),
+                    },
+                    p.canUpdate && {
+                      label: 'Delete view',
+                      icon: <TrashIcon />,
+                      danger: true,
+                      disabled: p.views.length === 1,
+                      run: removeView,
+                    },
+                    'divider',
+                    live && {
+                      label: 'Copy link to view',
+                      icon: <CopyIcon />,
+                      run: () => copy(p.url + '/views/' + v.number),
+                    },
+                    {label: 'Generate chart', icon: <GraphIcon />, run: () => chartFor(view)},
+                    {label: 'Export view data', icon: <DownloadIcon />, run: () => handle(exportData)},
+                  ]}
+                />
+              )}
+            </div>
+          )
+        })}
+      </div>
       {p.canUpdate && (
         <Menu
           label="New view"
           align="start"
           anchor={
-            <button className="plain inline newView" aria-label="New view">
+            <button className="plain inline newView" aria-label="New view" title="New view">
               <PlusIcon />
-              New view
+              <span>New view</span>
             </button>
           }
           items={(Object.keys(layouts) as Layout[]).map((l) => {
@@ -187,7 +195,9 @@ export type ViewPopup = {anchor: Anchor; mode: 'fields' | 'main'}
 type OptionKey = 'fields' | 'group' | 'column' | 'sort' | 'slice' | 'sum'
 export function ViewOptions({popup, close}: {popup: ViewPopup; close: () => void}) {
   const {view, p, patch, fieldDialog, live} = useDesk()
-  const [section, setSection] = useState<OptionKey | undefined>(popup.mode === 'fields' ? 'fields' : undefined)
+  const [section, setSection] = useState<OptionKey | undefined>(
+    popup.mode === 'fields' ? 'fields' : undefined,
+  )
   const [query, setQuery] = useState('')
   const isBoard = view.layout === 'BOARD_LAYOUT'
   const labels = {
@@ -387,7 +397,8 @@ export function ViewOptions({popup, close}: {popup: ViewPopup; close: () => void
 }
 
 export function FilterBar({open}: {open: (element: HTMLElement) => void}) {
-  const {p, filter, changeFilter, items, search, archive, dirty, discard, handle, saveView, writing} = useDesk()
+  const {p, filter, changeFilter, items, search, archive, dirty, discard, handle, saveView, writing} =
+    useDesk()
   const [focused, setFocused] = useState(false)
   const [index, setIndex] = useState(0)
   const parts = filter.match(/^(.*?)(-?[\w-]*:(?:"[^"]*"?|[^ ]*)|-?[\w-]*)$/)
@@ -501,7 +512,9 @@ export function FilterBar({open}: {open: (element: HTMLElement) => void}) {
             }
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault()
-              setIndex((valid + (e.key === 'ArrowDown' ? 1 : -1) + suggests.length) % Math.max(1, suggests.length))
+              setIndex(
+                (valid + (e.key === 'ArrowDown' ? 1 : -1) + suggests.length) % Math.max(1, suggests.length),
+              )
             }
           }}
         />
@@ -584,7 +597,12 @@ export function SlicePane() {
         <CounterLabel>{results.length}</CounterLabel>
       </button>
       {groups.map((g) => (
-        <button key={g.name} className="choice" aria-selected={slice === g.name} onClick={() => setSlice(g.name)}>
+        <button
+          key={g.name}
+          className="choice"
+          aria-selected={slice === g.name}
+          onClick={() => setSlice(g.name)}
+        >
           <span className="truncate grow">{g.name || 'No ' + view.slice!.toLowerCase()}</span>
           <CounterLabel>{g.items.length}</CounterLabel>
         </button>

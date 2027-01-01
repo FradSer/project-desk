@@ -24,6 +24,12 @@ type Page<T> = {
 }
 type Selection = (after?: boolean) => string
 
+async function readNode<T>(query: string, variables: {id: string; after?: string | null}, missing: string) {
+  const {node} = await graphql<{node: T | null}>(query, variables)
+  if (!node) throw new Error(missing)
+  return node
+}
+
 // Only static schema names and selections go into documents. IDs, searches and cursors are variables.
 function connection(field: string, selection: string, args = '', size = 100): Selection {
   return (after = false) => `${field}(first: ${size} ${args} ${after ? 'after: $after' : ''}) {
@@ -32,22 +38,26 @@ function connection(field: string, selection: string, args = '', size = 100): Se
   }`
 }
 
+function pageNodes<T>(page: Page<T> | null): T[] {
+  return page?.nodes?.filter((value) => value != null) ?? []
+}
+
 async function paginate<T>(
   first: Page<T> | null | undefined,
   read: (after: string | null) => Promise<Page<T> | null>,
 ) {
-  const values: T[] = []
-  const seen = new Set<string>()
   let page = first === undefined ? await read(null) : first
-  while (page) {
-    for (const value of page.nodes ?? []) if (value != null) values.push(value)
-    if (!page.pageInfo.hasNextPage) break
+  const values = pageNodes(page)
+  if (!page?.pageInfo.hasNextPage) return values
+  const seen = new Set<string>()
+  while (page.pageInfo.hasNextPage) {
     const cursor = page.pageInfo.endCursor
     if (!cursor || seen.has(cursor))
       throw new Error('GitHub did not return a new page cursor. Refresh to try again.')
     seen.add(cursor)
     page = await read(cursor)
     if (!page) throw new Error('GitHub did not return the next page. Refresh to try again.')
+    values.push(...pageNodes(page))
   }
   return values
 }
@@ -55,15 +65,15 @@ async function paginate<T>(
 // A connection can arrive with its parent. Read further pages from the parent node alone.
 function collect<T>(type: string, id: string, select: Selection, first?: Page<T> | null): Promise<T[]> {
   return paginate(first, async (after) => {
-    const result = await graphql<{node: {page: Page<T> | null} | null}>(
+    const node = await readNode<{page: Page<T> | null}>(
       `
       query Read${type}($id: ID!, $after: String) {
         node(id: $id) { ... on ${type} { page: ${select(true)} } }
       }`,
       {id, after},
+      `${type} is no longer accessible. Refresh to try again.`,
     )
-    if (!result.node) throw new Error(`${type} is no longer accessible. Refresh to try again.`)
-    return result.node.page
+    return node.page
   })
 }
 
@@ -113,16 +123,8 @@ export const fieldFragment = `
 `
 const fieldSelection = connection('fields', fieldFragment)
 
-export function toField({
-  id,
-  name,
-  type,
-  isIssueField,
-  issueField,
-  configuration,
-  options,
-  multiSelectOptions,
-}: RawField): Field {
+export function toField(field: RawField): Field {
+  const {id, name, type, isIssueField, issueField, configuration} = field
   return {
     id,
     name,
@@ -131,7 +133,7 @@ export function toField({
     issueFieldId: issueField?.id,
     options: configuration
       ? [...configuration.iterations, ...configuration.completedIterations]
-      : (issueField?.options ?? options ?? multiSelectOptions),
+      : (issueField?.options ?? field.options ?? field.multiSelectOptions),
   }
 }
 
@@ -186,14 +188,14 @@ async function toView(view: RawView): Promise<View> {
   const {id, number, name, layout, filter} = view
   // view.fields is ordered by project field position. The configuration preserves visible column order.
   const fields = await paginate(view.configuration.visibleFields, async (after) => {
-    const {node} = await graphql<{node: {configuration: Configuration} | null}>(
+    const node = await readNode<{configuration: Configuration}>(
       `
       query VisibleFields($id: ID!, $after: String) {
         node(id: $id) { ... on ProjectV2View { configuration { ${visible(true)} } } }
       }`,
       {id, after},
+      'This view no longer exists. Refresh the project.',
     )
-    if (!node) throw new Error('This view no longer exists. Refresh the project.')
     return node.configuration.visibleFields
   })
   const sort = await collect('ProjectV2View', id, sorts, view.sortByFields)
@@ -268,7 +270,7 @@ function toValues(entries: RawValue[], fields: Map<string, Field>): Item['values
 
 const link = 'id number title url state'
 const assignees = connection('assignees', actor)
-const labels = connection('labels', 'id name color description')
+const labels = connection('labels', option)
 const milestone = 'id name: title'
 const issueType = 'id name color'
 const linked = connection('closedByPullRequestsReferences', link, 'includeClosedPrs: true')
@@ -463,20 +465,10 @@ export async function loadProject({owner, user, number}: Target): Promise<Projec
   const allItems: Item[] = []
   for (const row of rows) allItems.push(await toItem(row, byId))
   return {
-    id,
+    ...project,
     owner: account.login,
     user,
-    number: project.number,
-    title: project.title,
-    url: project.url,
-    public: project.public,
-    closed: project.closed,
-    template: project.template,
-    updatedAt: project.updatedAt,
     viewer,
-    canUpdate: project.canUpdate,
-    canClose: project.canClose,
-    canReopen: project.canReopen,
     shortDescription: project.shortDescription ?? '',
     readme: project.readme ?? '',
     fields,
@@ -507,14 +499,14 @@ type RepositoryOptions = {
 }
 
 export async function choices(repo: Repo): Promise<Choices> {
-  const {node} = await graphql<{node: RepositoryOptions | null}>(
+  const node = await readNode<RepositoryOptions>(
     `
     query Choices($id: ID!) { node(id: $id) { ... on Repository {
       ${assignable()} ${labels()} ${milestones()} ${types()}
     } } }`,
     {id: repo.id},
+    `Cannot access ${repo.nameWithOwner}.`,
   )
-  if (!node) throw new Error(`Cannot access ${repo.nameWithOwner}.`)
   const [users, tags, targets, issueTypes] = await Promise.all([
     collect('Repository', repo.id, assignable, node.assignableUsers),
     collect('Repository', repo.id, labels, node.labels),
@@ -530,14 +522,14 @@ type RawComment = Omit<Comment, 'author'> & {author: {login: string; avatarUrl: 
 
 export async function extras(item: Item): Promise<Extra> {
   if (item.kind !== 'Issue' && item.kind !== 'PullRequest') return {comments: [], children: []}
-  const {node} = await graphql<{node: {comments: Page<RawComment>; subIssues?: Page<Link>} | null}>(
+  const node = await readNode<{comments: Page<RawComment>; subIssues?: Page<Link>}>(
     `
     query ItemDetails($id: ID!) { node(id: $id) { ... on ${item.kind} {
       ${comments()} ${item.kind === 'Issue' ? children() : ''}
     } } }`,
     {id: item.contentId},
+    'This item is no longer accessible.',
   )
-  if (!node) throw new Error('This item is no longer accessible.')
   const replies = await collect(item.kind, item.contentId, comments, node.comments)
   return {
     comments: replies.map(({author, ...reply}) => ({
@@ -551,7 +543,7 @@ export async function extras(item: Item): Promise<Extra> {
 
 type Match = Link & {repo: Repo; kind: 'Issue' | 'PullRequest'}
 type SearchNode = Omit<Match, 'state'> & {issueState?: string; prState?: string}
-const hit = 'id number title url repo: repository { id nameWithOwner isPrivate }'
+const hit = `id number title url repo: repository { ${repository} }`
 const match = `kind: __typename
   ... on Issue { ${hit} issueState: state }
   ... on PullRequest { ${hit} prState: state }`
@@ -591,10 +583,14 @@ export async function searchItems(query: string): Promise<Match[]> {
   })
 }
 
-export async function findRepository(nameWithOwner: string): Promise<Repo> {
-  const ref = nameWithOwner.trim().match(/^(?:https:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+)\/?$/i)
+export function parseRepositoryName(input: string): string {
+  const ref = input.trim().match(/^(?:https:\/\/github\.com\/)?([\w.-]+\/[\w.-]+)\/?$/i)
   if (!ref) throw new Error('Enter a repository as owner/name.')
-  const [, owner, name] = ref
+  return ref[1]
+}
+
+export async function findRepository(nameWithOwner: string): Promise<Repo> {
+  const [owner, name] = parseRepositoryName(nameWithOwner).split('/')
   const data = await graphql<{repository: Repo | null}>(
     `
     query Repository($owner: String!, $name: String!) {

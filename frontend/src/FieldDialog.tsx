@@ -17,21 +17,13 @@ import {
   ProjectIcon,
   TrashIcon,
 } from '@primer/octicons-react'
+import {useDesk} from './desk'
 import {listIssueFields} from './githubRead'
 import {PartialWriteError} from './githubWrite'
 import type {Field, Option, Project} from './model'
 import {message, writableTypes} from './project'
 import {Busy, Failure, tint, useResource} from './ui'
 import './field-dialog.css'
-
-type Props = {
-  project: Project
-  live: boolean
-  field?: Field
-  onClose: () => void
-  onSave: (field: Field, link?: boolean, remove?: boolean, baseline?: Field) => Promise<boolean>
-  onDelete: (field: Field) => Promise<boolean>
-}
 
 const typeLabels: Record<string, string> = {
   TEXT: 'Text',
@@ -133,7 +125,8 @@ function IssueFieldPicker({
   )
 }
 
-export function FieldDialog({project, live, field, onClose, onSave, onDelete}: Props) {
+export function FieldDialog({field, onClose}: {field?: Field; onClose: () => void}) {
+  const {p: project, live, saveField} = useDesk()
   const confirm = useConfirm()
   const formId = useId()
   const nameInput = useRef<HTMLInputElement>(null)
@@ -201,7 +194,6 @@ export function FieldDialog({project, live, field, onClose, onSave, onDelete}: P
     setError('')
     setBusy(true)
     try {
-      let done: boolean
       if (remove && field) {
         const count = project.items.filter((i) => i.values[field.id] != null && i.values[field.id] !== '').length
         if (
@@ -217,22 +209,21 @@ export function FieldDialog({project, live, field, onClose, onSave, onDelete}: P
           }))
         )
           return
-        done = await onDelete(field)
+        await saveField({kind: 'remove', original: field})
       } else if (linking) {
         if (!linked) throw new Error('Choose an issue field.')
         if (project.fields.some((f) => f.name.toLowerCase() === linked.name.toLowerCase())) {
           throw new Error('This project already has a field named “' + linked.name + '”.')
         }
-        done = await onSave(linked, true)
+        await saveField({kind: 'link', field: linked})
       } else {
         const next = validate(
           {id: field?.id || '', name, type, options: showOptions ? options : undefined},
           project.fields,
         )
-        done = await onSave(next, false, false, field)
+        await saveField(field ? {kind: 'update', original: field, field: next} : {kind: 'create', field: next})
       }
-      if (done) onClose()
-      else setError('The field could not be updated. Check your access and try again.')
+      onClose()
     } catch (e) {
       if (e instanceof PartialWriteError) setUnconfirmed(true)
       setError(message(e))

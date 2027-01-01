@@ -182,6 +182,63 @@ export function editRelationship(parentId: string, childId: string, attach: bool
   }
 }
 
+export type FieldChange =
+  | {kind: 'create'; field: Field}
+  | {kind: 'link'; field: Field}
+  | {kind: 'update'; original: Field; field: Field}
+  | {kind: 'remove'; original: Field}
+
+function sampleField(field: Field): Field {
+  return {
+    ...field,
+    id: field.id || localId(),
+    options: field.options?.map((option) => ({...option, id: option.id || localId()})),
+  }
+}
+
+export async function changeField(p: Project, live: boolean, change: FieldChange) {
+  if (change.kind === 'create' || change.kind === 'link') {
+    const field = !live
+      ? sampleField(change.field)
+      : change.kind === 'link'
+        ? await api.addIssueField(p.id, change.field.id)
+        : await api.newField(p.id, change.field)
+    p.fields.push(field)
+    return field
+  }
+
+  const {original} = change
+  const index = p.fields.findIndex((f) => f.id === original.id)
+  if (index === -1) throw Error('This field was removed. Refresh the project before editing.')
+  if (JSON.stringify(p.fields[index]) !== JSON.stringify(original))
+    throw Error('This field changed. Reopen the editor to see the latest version.')
+
+  let saved: Field | undefined
+  if (change.kind === 'remove') {
+    if (live) await api.deleteField(original.id)
+    p.fields.splice(index, 1)
+  } else {
+    if (live) await api.updateField(change.field, original)
+    saved = live ? change.field : sampleField(change.field)
+    p.fields[index] = saved
+  }
+  // GitHub reconciles option values on refresh. Orbit maintains them here.
+  if (!live) {
+    const allowed = saved?.options && new Set(saved.options.map((o) => o.id))
+    for (const {values} of p.items) {
+      const value = values[original.id]
+      if (!saved) delete values[original.id]
+      else if (allowed && value) {
+        const valid = String(value).split(',').filter((id) => allowed.has(id))
+        if (valid.length) values[original.id] = valid.join(',')
+        else delete values[original.id]
+      }
+    }
+  }
+  updateFieldViews(p, live, original.name, saved?.name)
+  return saved
+}
+
 export function renameField<T extends Partial<View>>(view: T, name: string, next?: string, column = view.column): T {
   if (name === next) return view
   const updated = {...view}

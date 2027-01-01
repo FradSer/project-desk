@@ -4,7 +4,7 @@ import {
   AiModelIcon,
   ArrowRightIcon,
   CommentAiIcon,
-  LinkExternalIcon,
+  HistoryIcon,
   LockIcon,
   MarkGithubIcon,
   ProjectIcon,
@@ -171,13 +171,13 @@ function Connection({close}: {close: () => void}) {
         <div className="projectList">
           {native && saved && !live && (
             <button className="choice" disabled={connecting} onClick={() => go(saved)}>
-              <MarkGithubIcon />
+              <HistoryIcon />
               Reopen {last}
             </button>
           )}
           {native && saved && (
             <button className="choice" onClick={() => openGitHub(urlFor(saved))}>
-              <LinkExternalIcon />
+              <MarkGithubIcon />
               Open {last} on GitHub
             </button>
           )}
@@ -273,7 +273,7 @@ function QuickSearch({close}: {close: () => void}) {
       return {id: v.id, icon: <Icon />, text: v.name, note: 'View', run: () => setView(v.id)}
     })
   if (page === 'project' && (q === 'ai' || (q.startsWith('ask') && 'ask ai'.startsWith(q))))
-    commands.unshift({id: 'ask-ai', icon: <CommentAiIcon />, text: 'Ask AI', note: '⌘ J', run: openAI})
+    commands.unshift({id: 'ask-ai', icon: <CommentAiIcon />, text: 'Ask AI', note: '⌘ J', run: () => openAI()})
   if (q.startsWith('ai') && 'ai settings'.startsWith(q))
     commands.push({
       id: 'ai-settings',
@@ -358,7 +358,8 @@ function Keys({close}: {close: () => void}) {
       <div className="shortcuts">
         {Object.entries({
           'Find a view or item': '⌘ K',
-          'Toggle Ask AI': '⌘ J',
+          'Ask AI or quote a preview or selection': '⌘ J',
+          'Preview a focused reference': 'Space',
           'Filter this view': '/',
           'Open project': '⌘ O',
           'Refresh project': '⌘ R',
@@ -383,7 +384,7 @@ function Keys({close}: {close: () => void}) {
   )
 }
 export function Dialogs() {
-  const {modal, setModal, p, live, saveField} = useDesk()
+  const {modal, setModal} = useDesk()
   const close = () => setModal(undefined)
   switch (modal?.type) {
     case 'prompt':
@@ -399,16 +400,7 @@ export function Dialogs() {
     case 'keys':
       return <Keys close={close} />
     case 'field':
-      return (
-        <FieldDialog
-          live={live}
-          project={p}
-          field={modal.field}
-          onClose={close}
-          onSave={saveField}
-          onDelete={(f) => saveField(f, false, true)}
-        />
-      )
+      return <FieldDialog field={modal.field} onClose={close} />
     case 'add':
       return <AddItem context={modal.context} close={close} />
     case 'convert':

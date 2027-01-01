@@ -4,7 +4,7 @@ import {
   GearIcon,
   GraphBarHorizontalIcon,
   GraphIcon,
-  LinkExternalIcon,
+  MarkGithubIcon,
   PlusIcon,
   SearchIcon,
   TableIcon,
@@ -13,10 +13,10 @@ import {
 import {filterItems, groupItems} from './filters'
 import type {Field, Item, Project, View} from './model'
 import {keyFor, localId, remember, stored} from './project'
-import {tint} from './ui'
+import {NavButton, tint} from './ui'
 import './insights.css'
 
-type Props = {project: Project; view?: View; live: boolean; openGitHub: () => void}
+type Props = {project: Project; view?: View; openGitHub?: () => void}
 type Chart = {
   id: string
   name: string
@@ -27,7 +27,15 @@ type Chart = {
   sum: string
   period: number
 }
-const burn: Chart = {id: 'burn', name: 'Burn up', filter: 'is:issue', layout: 'Line', by: '', sum: '', period: 0}
+const burn: Chart = {
+  id: 'burn',
+  name: 'Burn up',
+  filter: 'is:issue',
+  layout: 'Line',
+  by: '',
+  sum: '',
+  period: 0,
+}
 const periods = ['2 weeks', '1 month', '3 months', 'Max']
 const series = ['All', 'Completed'] as const
 const day = 86_400_000
@@ -81,7 +89,17 @@ export function timeline(items: Item[], period: number, today = new Date()) {
   })
 }
 
-function History({items, period, area, table}: {items: Item[]; period: number; area: boolean; table: boolean}) {
+function History({
+  items,
+  period,
+  area,
+  table,
+}: {
+  items: Item[]
+  period: number
+  area: boolean
+  table: boolean
+}) {
   const rows = useMemo(() => timeline(items, period), [items, period])
   const [cursor, setCursor] = useState<number>()
   const [hidden, setHidden] = useState<string>()
@@ -297,18 +315,16 @@ export function readCharts(value: unknown, fields: Field[]): Chart[] {
   return [...charts.values()]
 }
 
-export function Insights(props: Props) {
-  const key = keyFor(props.project) + ':charts'
-  return <Charts {...props} storageKey={key} key={key + ':' + props.view?.id} />
-}
-
-function Charts({project, view, live, openGitHub, storageKey}: Props & {storageKey: string}) {
+export function Insights({project, view, openGitHub}: Props) {
+  const storageKey = keyFor(project) + ':charts'
   const confirm = useConfirm()
   const [charts, setCharts] = useState(() => readCharts(stored(storageKey, null), project.fields))
   const categories = [
     ...new Set([
       ...project.fields
-        .filter((f) => !['Title', 'Reviewers', 'Linked pull requests', 'Sub-issues progress'].includes(f.name))
+        .filter(
+          (f) => !['Title', 'Reviewers', 'Linked pull requests', 'Sub-issues progress'].includes(f.name),
+        )
         .map((f) => f.name),
       'Repository',
       'Assignees',
@@ -321,7 +337,8 @@ function Charts({project, view, live, openGitHub, storageKey}: Props & {storageK
   const grouping = (by: string) => ({by, byId: project.fields.find((f) => f.name === by)?.id})
   function create(source?: View): Chart {
     const by =
-      [source?.group, source?.column, 'Status'].find((name) => name && categories.includes(name)) ?? categories[0]
+      [source?.group, source?.column, 'Status'].find((name) => name && categories.includes(name)) ??
+      categories[0]
     return {
       id: localId(),
       name: source?.name ?? 'Chart ' + charts.length,
@@ -412,7 +429,7 @@ function Charts({project, view, live, openGitHub, storageKey}: Props & {storageK
 
   return (
     <section
-      className="insights"
+      className="pp-layout insights"
       aria-label="Project insights"
       onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !e.nativeEvent.isComposing) {
@@ -421,45 +438,32 @@ function Charts({project, view, live, openGitHub, storageKey}: Props & {storageK
         }
       }}
     >
-      <NavList className="ins-nav" aria-label="Charts">
+      <NavList className="pp-nav" aria-label="Charts">
         <NavList.Group title="Default charts">
-          <NavList.Item
-            as="button"
-            aria-current={isDefault ? 'page' : undefined}
+          <NavButton
+            icon={<GraphIcon />}
+            label={burn.name}
+            current={isDefault}
             onClick={() => navigate(charts[0])}
-          >
-            <NavList.LeadingVisual>
-              <GraphIcon />
-            </NavList.LeadingVisual>
-            Burn up
-          </NavList.Item>
+          />
         </NavList.Group>
         <NavList.Group title="Custom charts">
           {custom.map((c) => (
-            <NavList.Item
-              as="button"
+            <NavButton
               key={c.id}
-              aria-current={chart.id === c.id ? 'page' : undefined}
+              label={c.name || 'Untitled chart'}
+              current={chart.id === c.id}
               onClick={() => navigate(c)}
-            >
-              <NavList.LeadingVisual>
-                {c.layout === 'Bar' ? <GraphBarHorizontalIcon /> : <GraphIcon />}
-              </NavList.LeadingVisual>
-              {c.name || 'Untitled chart'}
-            </NavList.Item>
+              icon={c.layout === 'Bar' ? <GraphBarHorizontalIcon /> : <GraphIcon />}
+            />
           ))}
-          <NavList.Item as="button" onClick={() => navigate(create(), true)}>
-            <NavList.LeadingVisual>
-              <PlusIcon />
-            </NavList.LeadingVisual>
-            New chart
-          </NavList.Item>
+          <NavButton icon={<PlusIcon />} label="New chart" onClick={() => navigate(create(), true)} />
         </NavList.Group>
       </NavList>
-      <div className="ins-scroll">
-        <div className="ins-main">
-          <div className="ins-heading">
-            <h2>{chart.name || 'Untitled chart'}</h2>
+      <div className="pp-body">
+        <div className="pp-content">
+          <div className="pp-row pp-heading">
+            <h2 className="grow">{chart.name || 'Untitled chart'}</h2>
             <Button leadingVisual={GearIcon} aria-expanded={editing} onClick={() => setEditing(!editing)}>
               Configure
             </Button>
@@ -538,8 +542,8 @@ function Charts({project, view, live, openGitHub, storageKey}: Props & {storageK
               ? 'Estimated from creation and closing dates of current items. Project membership changes and reopenings are unavailable.'
               : 'Items with multiple values count once in each matching group.'}
             {history && chart.period === 3 && ' Max shows up to 366 sample dates.'}
-            {live && (
-              <Button size="small" variant="link" trailingVisual={LinkExternalIcon} onClick={openGitHub}>
+            {openGitHub && (
+              <Button size="small" variant="link" leadingVisual={MarkGithubIcon} onClick={openGitHub}>
                 {history ? 'View history on GitHub' : 'Open GitHub Insights'}
               </Button>
             )}

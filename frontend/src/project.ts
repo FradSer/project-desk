@@ -48,6 +48,13 @@ export function parseTarget(input: string, user = false): Target & {viewNumber?:
     viewNumber: m[4] ? Number(m[4]) : undefined,
   }
 }
+export function githubURL(href: string) {
+  if (!/^https:\/\/(www\.)?github\.com(?:[/?#]|$)/i.test(href)) return
+  const url = new URL(href)
+  url.hostname = 'github.com'
+  return url.href
+}
+
 export function urlFor(t: Target) {
   return `https://github.com/${t.user ? 'users' : 'orgs'}/${t.owner}/projects/${t.number}`
 }
@@ -224,12 +231,14 @@ export function patchView(current: View, part: Partial<View>, draft?: ViewDraft)
 }
 export function mergeView(current: View, draft?: ViewDraft, save = false): View {
   if (!draft) return current
-  const result = {...current}
+  // Keep the current object for a clean view, including edits reverted by the user or synced by GitHub.
+  let result = current
   for (const key of Object.keys(draft.edited) as (keyof View)[]) {
     const value = draft.edited[key]
     if (same(value, draft.base[key]) || same(value, current[key])) continue
     if (save && !same(draft.base[key], current[key]))
       throw Error(`The view's ${key} changed on GitHub. Discard your view changes to see the latest version.`)
+    if (result === current) result = {...current}
     Object.assign(result, {[key]: value})
   }
   return result

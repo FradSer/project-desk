@@ -56,11 +56,9 @@ func (d *Desktop) ConfigureAI(provider, baseURL, apiKey string) error {
 func (d *Desktop) aiFetch() fetch.Options {
 	return fetch.Options{
 		Client: &http.Client{
-			Transport: netproxy.Transport(),
-			Timeout:   2 * time.Minute,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+			Transport:     netproxy.Transport(),
+			Timeout:       2 * time.Minute,
+			CheckRedirect: noRedirect,
 		},
 		Allow: func(r *http.Request) bool {
 			d.mu.RLock()

@@ -13,7 +13,7 @@ import {
 } from '@primer/octicons-react'
 import type {Choices, Field, Item, IssueEdit, Link, Option, Project} from './model'
 import {useDesk, type Picker} from './desk'
-import {anchorAt, Busy, Face, Failure, Floating, ItemIcon, Pill, useResource} from './ui'
+import {anchorAt, Busy, Face, Failure, Floating, ItemIcon, Pill, useResource, WebLink} from './ui'
 import {choicesIn, distinct, editable, humanDate, message, valuesFor} from './project'
 import {displayValues} from './filters'
 import {choices} from './githubRead'
@@ -44,9 +44,9 @@ function ItemLink({link, parent = false}: {link: Link; parent?: boolean}) {
       </button>
     )
   return link.url ? (
-    <a {...attrs} href={link.url} target="_blank" rel="noreferrer">
+    <WebLink {...attrs} href={link.url}>
       {label}
-    </a>
+    </WebLink>
   ) : (
     <span className="truncate">{label}</span>
   )
@@ -65,15 +65,13 @@ export function CellValue({item: i, field: f, project: p}: {item: Item; field: F
     return p.id === 'demo' ? (
       <span className="inline muted truncate">{label}</span>
     ) : (
-      <a
+      <WebLink
         className="inline muted truncate"
         href={'https://github.com/' + nameWithOwner}
-        target="_blank"
-        rel="noreferrer"
         title={nameWithOwner}
       >
         {label}
-      </a>
+      </WebLink>
     )
   }
   if (name === 'Assignees')

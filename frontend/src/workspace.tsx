@@ -1,17 +1,17 @@
-import {createContext, useContext, useEffect, useRef, useState} from 'react'
+import {useEffect, useRef, useState} from 'react'
 import {isMyGo} from 'mygo-runtime'
 import {Desktop} from './mygo'
 import {access} from './bridge'
 import {sample, sampleKey} from './demo'
 import {loadProject} from './githubRead'
 import {deleteProject, PartialWriteError} from './githubWrite'
-import {keyFor, message, prepare, remember, stored, type LocalView} from './project'
+import {githubURL, keyFor, message, prepare, remember, stored, type LocalView} from './project'
 import type {Project, Target} from './model'
 import type {Edit} from './actions'
 
 export const native = isMyGo()
 const lastProjectKey = 'desk:lastProject'
-export const readSample = () => stored(sampleKey, sample())
+export const readSample = () => stored<Project | null>(sampleKey, null) ?? sample()
 function normalize(p: Project) {
   const base = keyFor(p)
   const overrides = stored<Record<string, LocalView>>(base + ':views', {})
@@ -24,20 +24,30 @@ export function targetOf({owner, user, number}: Target) {
   return {owner, user, number}
 }
 
+type Operation = {kind: 'connecting' | 'writing' | 'loading'; changingToken?: boolean; cancelled?: boolean}
+
 export function useSession() {
   const [startup] = useState(() => (native ? readTarget() : null))
   const [p, setProject] = useState<Project | undefined>(() => (startup ? undefined : readSample()))
-  const [connecting, setConnecting] = useState(!!startup)
+  // Only a read may be superseded. Guard synchronously, before React renders the new state.
+  const active = useRef<Operation>(undefined)
+  const [busy, setBusy] = useState<Operation['kind'] | undefined>(startup ? 'connecting' : undefined)
+  const connecting = busy === 'connecting'
+  function begin(kind: Operation['kind']) {
+    const job: Operation = {kind}
+    active.current = job
+    setBusy(kind)
+    return job
+  }
+  function finish(job: Operation) {
+    if (active.current !== job) return
+    active.current = undefined
+    setBusy(undefined)
+  }
   const [connectError, setConnectError] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [writing, setWriting] = useState(false)
-  const [loading, setLoading] = useState(false)
   const [auto, setAuto] = useState(() => stored('desk:auto', true))
-  const seq = useRef(0),
-    lock = useRef(false),
-    connection = useRef<{changingToken: boolean} | null>(null),
-    refreshing = useRef<number | undefined>(undefined)
   const [opening, setOpening] = useState(0)
   const current = useRef(p)
   const live = !!p && p.id !== 'demo'
@@ -52,22 +62,21 @@ export function useSession() {
   }, [notice])
 
   async function connect(target: Target & {viewNumber?: number}, sessionToken?: string) {
-    if (connection.current) return false
-    if (lock.current) throw Error('Wait for the current edit to finish.')
+    if (active.current?.kind === 'connecting') return false
+    if (active.current?.kind === 'writing') throw Error('Wait for the current edit to finish.')
     if (!isMyGo()) throw Error('Open Project Desk on your desktop to connect to GitHub.')
-    const attempt = {changingToken: sessionToken !== undefined}
-    connection.current = attempt
-    const ticket = ++seq.current
-    setConnecting(true)
+    const job = begin('connecting')
     setConnectError('')
     setError('')
-    setLoading(false)
     try {
-      if (sessionToken !== undefined) await Desktop.useToken(sessionToken)
-      attempt.changingToken = false
-      if (ticket !== seq.current) return false
+      if (sessionToken !== undefined) {
+        job.changingToken = true
+        await Desktop.useToken(sessionToken)
+        job.changingToken = false
+        if (job.cancelled) return false
+      }
       const next = normalize(await loadProject(target))
-      if (ticket !== seq.current) return false
+      if (active.current !== job) return false
       const view = next.views.find((v) => v.number === target.viewNumber)
       if (view) remember(keyFor(next) + ':last', view.id)
       remember(lastProjectKey, targetOf(next))
@@ -75,28 +84,22 @@ export function useSession() {
       publish(next)
       return true
     } catch (e) {
-      if (ticket === seq.current) {
+      if (active.current === job && !job.cancelled) {
         setConnectError(message(e))
         // Avoid leaving an old owner's data editable under a different credential.
         if (!current.current || sessionToken !== undefined) publish(readSample())
       }
       return false
     } finally {
-      if (connection.current === attempt) {
-        connection.current = null
-        setConnecting(false)
-      }
+      finish(job)
     }
   }
   function showSample(reset = false) {
-    if (lock.current) return
-    ++seq.current
-    setLoading(false)
-    // A pending read can be discarded. A credential switch must finish before another one begins.
-    if (!connection.current?.changingToken) {
-      connection.current = null
-      setConnecting(false)
-    }
+    const job = active.current
+    if (job?.kind === 'writing') return
+    // Cancel reads immediately but serialize credential changes until the native call settles.
+    if (job?.changingToken) job.cancelled = true
+    else if (job) finish(job)
     setConnectError('')
     setError('')
     if (reset) {
@@ -113,23 +116,20 @@ export function useSession() {
 
   async function refresh(silent = false) {
     const old = current.current
-    if (!old || old.id === 'demo' || lock.current || connection.current || refreshing.current === seq.current) return
-    const ticket = ++seq.current
-    refreshing.current = ticket
-    setLoading(true)
+    if (!old || old.id === 'demo' || active.current) return
+    const job = begin('loading')
     try {
       const next = normalize(await loadProject(targetOf(old)))
-      if (ticket !== seq.current) return
+      if (active.current !== job) return
       publish(next)
       if (!silent) {
         setError('')
         setNotice('Project refreshed')
       }
     } catch (e) {
-      if (ticket === seq.current) setError('Refresh failed. ' + message(e))
+      if (active.current === job) setError('Refresh failed. ' + message(e))
     } finally {
-      if (refreshing.current === ticket) refreshing.current = undefined
-      if (ticket === seq.current) setLoading(false)
+      finish(job)
     }
   }
   useEffect(() => {
@@ -145,14 +145,12 @@ export function useSession() {
     options: {local?: boolean; refreshFirst?: boolean; forceRefresh?: boolean; deleted?: boolean} = {},
   ) {
     const old = current.current
-    if (lock.current || connection.current || !old) throw Error('Wait for the current operation to finish.')
+    if (!old || (active.current && active.current.kind !== 'loading'))
+      throw Error('Wait for the current operation to finish.')
     const remote = old.id !== 'demo'
     if (remote && !old.canUpdate && !options.local) throw Error('This project is read-only.')
-    lock.current = true
-    ++seq.current
-    setLoading(false)
+    const job = begin('writing')
     setError('')
-    setWriting(true)
     let shouldRefresh = false
     try {
       const next =
@@ -183,8 +181,7 @@ export function useSession() {
       if (e instanceof PartialWriteError) setError(e.message)
       throw e
     } finally {
-      lock.current = false
-      setWriting(false)
+      finish(job)
       if (shouldRefresh) void refresh(true)
     }
   }
@@ -208,9 +205,10 @@ export function useSession() {
       return false
     }
   }
-  function openGitHub(url: string, embedded = false) {
-    if (!url.startsWith('https://github.com/')) return
-    if (native && embedded) void handle(() => Desktop.gitHub(url))
+  function openGitHub(href: string) {
+    const url = githubURL(href)
+    if (!url) return
+    if (native) void handle(() => Desktop.gitHub(url))
     else window.open(url, '_blank', 'noopener,noreferrer')
   }
   return {
@@ -222,8 +220,8 @@ export function useSession() {
     showSample,
     commit,
     removeProject,
-    writing,
-    loading,
+    writing: busy === 'writing',
+    loading: busy === 'loading',
     refresh,
     connectError,
     setConnectError,
@@ -241,6 +239,4 @@ export function useSession() {
   }
 }
 
-type Session = ReturnType<typeof useSession>
-export const SessionContext = createContext<(Session & {p: Project}) | null>(null)
-export const useProject = () => useContext(SessionContext)!
+export type ActiveSession = ReturnType<typeof useSession> & {p: Project}

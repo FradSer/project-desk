@@ -1,51 +1,176 @@
-import {useEffect, useMemo, useRef, useState} from 'react'
-import {Button, IconButton, Spinner} from '@primer/react'
+import {Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react'
+import {Button, IconButton, Spinner, TextInput} from '@primer/react'
 import {
-  ArrowLeftIcon,
-  ChevronDownIcon,
+  ArrowDownIcon,
   CommentAiIcon,
+  CommentIcon,
   CopyIcon,
+  FileDiffIcon,
   GearIcon,
   HistoryIcon,
+  IssueDraftIcon,
+  NoteIcon,
   PlusIcon,
-  ScreenFullIcon,
-  ScreenNormalIcon,
+  ProjectIcon,
+  SearchIcon,
+  TasklistIcon,
   TrashIcon,
 } from '@primer/octicons-react'
 import {AIComposer} from './AIComposer'
-import {AIReviewDialog, AISettingsDialog} from './AIDialog'
+import {AIReviewDialog} from './AIDialog'
+import type {ChatSource} from './aiContext'
 import {listedModel} from './aiProviders'
-import {mentionedItems} from './aiReferences'
+import {itemReferences} from './aiReferences'
 import {aiSession} from './aiSettings'
-import {useThreads} from './aiThreads'
+import {questionTitle, quoteDraft, useThreads, type ThreadStore} from './aiThreads'
+import {message} from './project'
+import {Sidebar} from './Sidebar'
+import {IssuePeek} from './IssuePeek'
 import {useDesk} from './desk'
+import type {ChatEntry} from './panels'
 import {ghpmCommand, issueDraft} from './ghpm'
-import {Markdown} from './ProjectPanels'
-import {Busy, Failure, ItemIcon} from './ui'
+import {Markdown} from './Markdown'
+import {Busy, Failure, ItemIcon, Menu} from './ui'
 import './assistant.css'
 
 type Chat = ReturnType<typeof useThreads>
 
+// Track the first visible Markdown block as well as its pixel offset. It can
+// move when a compact window expands and the text wraps onto fewer lines.
+function messageBlocks(el: HTMLDivElement) {
+  return Array.from(
+    el.querySelectorAll<HTMLElement>(':scope > :not(.pp-markdown, .aiViewMarker), :scope > .pp-markdown > *'),
+  )
+}
+
+function Messages({chat, children}: {chat: Chat; children: ReactNode}) {
+  const {view} = useDesk()
+  const {viewport, thread, active} = chat
+  const {pending, partial, lines, error} = thread
+  const log = useRef<HTMLDivElement>(null)
+  const anchor = useRef(viewport.reading)
+  const [reading, setReading] = useState(!!anchor.current)
+  const sending = useRef(!!pending)
+
+  // A resize can clamp scrollTop to the bottom. Only a user scroll should
+  // replace the saved paragraph or resume following the stream.
+  const restored = useRef({width: 0, height: 0, top: 0})
+  function remember(el: HTMLDivElement) {
+    const {clientWidth: width, clientHeight: height, scrollTop: top} = el
+    const last = restored.current
+    if (!active || top === last.top || width !== last.width || height !== last.height) return
+    last.top = top
+    if (el.scrollHeight - height - top < 32) {
+      anchor.current = undefined
+    } else {
+      const blocks = messageBlocks(el)
+      const block = blocks.findIndex((b) => b.offsetTop + b.offsetHeight > top)
+      anchor.current = {top, block, inset: top - (blocks[block]?.offsetTop ?? 0)}
+    }
+    viewport.reading = anchor.current
+    setReading(!!anchor.current)
+  }
+
+  function restore() {
+    const el = log.current
+    if (!el) return
+    const saved = anchor.current
+    const block = saved && saved.top > 0 && messageBlocks(el)[saved.block]
+    el.scrollTop = block
+      ? block.offsetTop + Math.min(saved.inset, block.offsetHeight - 1)
+      : (saved?.top ?? el.scrollHeight)
+    restored.current = {width: el.clientWidth, height: el.clientHeight, top: el.scrollTop}
+    setReading(!!saved && el.scrollHeight - el.clientHeight - el.scrollTop >= 32)
+  }
+
+  function latest() {
+    anchor.current = undefined
+    if (active) viewport.reading = undefined
+    restore()
+  }
+
+  useLayoutEffect(() => {
+    if (!active || !log.current) return
+    viewport.reading = anchor.current
+    restore()
+    const resize = new ResizeObserver(restore)
+    resize.observe(log.current)
+    return () => resize.disconnect()
+  }, [active, view.id])
+  useLayoutEffect(() => {
+    if (!anchor.current || (pending && !sending.current)) latest()
+    sending.current = !!pending
+  }, [pending, partial, lines, error])
+  return (
+    <div className="aiMessages">
+      <div
+        className="aiTranscript"
+        role="region"
+        aria-label="Conversation"
+        tabIndex={chat.readOnly ? 0 : undefined}
+        data-reading={reading || undefined}
+        ref={log}
+        onScroll={(e) => remember(e.currentTarget)}
+      >
+        {children}
+      </div>
+      {reading && (
+        <IconButton
+          className="aiLatest"
+          aria-label="Jump to latest"
+          tooltipDirection="n"
+          size="small"
+          variant="invisible"
+          icon={ArrowDownIcon}
+          onClick={() => {
+            latest()
+            if (chat.readOnly) log.current?.focus({preventScroll: true})
+            else focusPrompt()
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
 function Transcript({chat}: {chat: Chat}) {
-  const {p, copy, setModal, openItem, add} = useDesk()
-  const {thread, context, stale, selectedItem, canComment} = chat
-  const {lines = [], pending, partial, review, error} = thread
-  const last = lines.at(-1)
+  const {p, view, copy, setModal, openItem, add} = useDesk()
+  const {thread, context, stale, selectedItem, subject, canComment} = chat
+  const {lines: history = [], pending, pendingSource, partial, review, error} = thread
+  const last = history.at(-1)
+  const retry = last?.role === 'user' && last.text === pending
+  const lines = pending
+    ? [
+        ...(retry ? history.slice(0, -1) : history),
+        {role: 'user' as const, text: pending, source: pendingSource},
+      ]
+    : history
+  const spansViews = lines.some((line) => line.source && line.source.viewId !== view.id)
   const reply = last?.role === 'assistant' ? last.text : ''
-  const request = lines.at(-2)
+  const request = history.at(-2)
   const command = request?.role === 'user' ? ghpmCommand(request.text) : undefined
   const issue = command?.id === 'ghpm-issue' ? issueDraft(reply) : undefined
-  const log = useRef<HTMLDivElement>(null)
-  const follow = useRef(true)
-  const shared = useMemo(() => {
-    if (stale || !context) return []
-    const ids = new Set(context.itemIds)
-    return p.items.filter((i) => ids.has(i.id))
-  }, [context, p, stale])
-  const sources = useMemo(() => mentionedItems(reply, shared), [reply, shared])
+  // Resolve a citation against the items originally shown to the model, even
+  // when another repository in the new view has the same issue number.
+  const linksFor = useMemo(() => {
+    const byId = new Map(p.items.map((i) => [i.id, i]))
+    const related = subject && itemReferences(chat.items, subject.repo?.nameWithOwner)
+    const cache = new Map<ChatSource | undefined, ReturnType<typeof itemReferences>>()
+    return (source?: ChatSource) => {
+      if (related) return related
+      if (!cache.has(source)) {
+        const items = source?.itemIds.flatMap((id) => byId.get(id) ?? []) ?? []
+        cache.set(source, itemReferences(items))
+      }
+      return cache.get(source)!
+    }
+  }, [p.items, subject, chat.items])
+  const links = linksFor(last?.source)
+  const sources = useMemo(() => links.sources(reply), [reply, links])
   const work = command?.id === 'ghpm-work'
   const explicit = work && command.argument.includes('#')
-  const targets = explicit ? mentionedItems(command.argument, shared) : []
+  const targets =
+    explicit && !stale ? links.mentioned(command.argument).filter((i) => context.itemIds.includes(i.id)) : []
   const comment = explicit
     ? targets.length === 1
       ? targets[0]
@@ -54,47 +179,44 @@ function Transcript({chat}: {chat: Chat}) {
       ? selectedItem
       : undefined
 
-  useEffect(() => {
-    const el = log.current
-    if (el && follow.current) el.scrollTop = el.scrollHeight
-  }, [partial, pending, last, error])
-  if (!pending && !lines.length && !error) return null
+  if (!lines.length && !error) return null
   return (
-    <div
-      className="aiTranscript"
-      ref={log}
-      onScroll={(e) => {
-        const el = e.currentTarget
-        follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 32
-      }}
-    >
+    <Messages chat={chat}>
       {lines.map((line, i) =>
         line.role === 'user' ? (
-          <div key={i} className="aiQuestion promptCopy">
-            {line.text}
-          </div>
+          <Fragment key={i}>
+            {spansViews && line.source && line.source.viewId !== lines[i - 1]?.source?.viewId && (
+              <div className="aiViewMarker caption" role="separator" aria-label={line.source.viewName}>
+                <span className="truncate">{line.source.viewName}</span>
+              </div>
+            )}
+            <div className="aiQuestion promptCopy">{line.text}</div>
+          </Fragment>
         ) : (
-          <Markdown key={i}>{line.text}</Markdown>
+          <Markdown key={i} references={linksFor(line.source)}>
+            {line.text}
+          </Markdown>
         ),
       )}
       {pending && (
         <>
-          {pending !== last?.text && <div className="aiQuestion promptCopy">{pending}</div>}
-          {partial && <Markdown>{partial}</Markdown>}
-          <span className="pp-row caption" role="status">
-            <Spinner size="small" /> Generating…
-          </span>
+          {partial && <Markdown references={linksFor(pendingSource)}>{partial}</Markdown>}
+          {!partial && (
+            <span className="caption" role="status">
+              Thinking…
+            </span>
+          )}
         </>
       )}
       {reply && !pending && (
         <>
           {!!sources.length && (
-            <details className="aiReferences" open={sources.length === 1}>
+            <details className="aiReferences">
               <summary className="caption">
                 {sources.length} referenced {sources.length === 1 ? 'item' : 'items'}
               </summary>
               {sources.map((item) => (
-                <button key={item.id} className="choice" onClick={() => openItem(item)}>
+                <button key={item.id} data-peek={item.id} className="choice" onClick={() => openItem(item)}>
                   <ItemIcon item={item} />
                   <span className="truncate">{item.title}</span>
                   <span className="caption truncate">
@@ -113,19 +235,34 @@ function Transcript({chat}: {chat: Chat}) {
               onClick={() => copy(reply)}
             />
             {issue && !stale && p.canUpdate && (
-              <Button size="small" onClick={() => add({mode: 'issue', issueDraft: issue})}>
-                Review issue
-              </Button>
+              <IconButton
+                aria-label="Review issue"
+                icon={IssueDraftIcon}
+                variant="invisible"
+                size="small"
+                onClick={() => add({mode: 'issue', issueDraft: issue})}
+              />
             )}
-            {!issue && p.canUpdate && comment && (
-              <Button size="small" onClick={() => openItem(comment, reply)}>
-                {work ? 'Review plan for #' + comment.number : 'Review comment'}
-              </Button>
+            {!issue && !stale && p.canUpdate && comment && (
+              <IconButton
+                aria-label={work ? 'Review plan for #' + comment.number : 'Review comment'}
+                icon={work ? TasklistIcon : CommentIcon}
+                variant="invisible"
+                size="small"
+                onClick={() => openItem(comment, reply)}
+              />
             )}
             {!issue && !stale && p.canUpdate && !p.template && (
-              <Button size="small" onClick={() => setModal({type: 'update', draft: reply})}>
-                Review status update
-              </Button>
+              <Menu
+                label="More reply actions"
+                items={[
+                  {
+                    label: 'Review status update',
+                    icon: <NoteIcon />,
+                    run: () => setModal({type: 'update', draft: reply}),
+                  },
+                ]}
+              />
             )}
           </div>
         </>
@@ -140,7 +277,7 @@ function Transcript({chat}: {chat: Chat}) {
             ))}
             {review.summary.length > 3 && <span className="caption">+{review.summary.length - 3} more</span>}
           </div>
-          <Button size="small" onClick={() => setModal({type: 'aiReview'})}>
+          <Button size="small" leadingVisual={FileDiffIcon} onClick={() => setModal({type: 'aiReview'})}>
             Review {review.summary.length} {review.summary.length === 1 ? 'change' : 'changes'}
           </Button>
         </>
@@ -152,256 +289,310 @@ function Transcript({chat}: {chat: Chat}) {
       ) : (
         <Failure text={error || ''} />
       )}
-    </div>
+    </Messages>
   )
 }
 
-function History({chat, back}: {chat: Chat; back: () => void}) {
-  const {prompt} = useDesk()
-  const list = chat.threads.filter((t) => t.title)
+function chatTitle(thread: Chat['thread']) {
+  return thread.title || questionTitle(thread.question)
+}
+
+function focusPrompt() {
+  document
+    .querySelector<HTMLTextAreaElement>('.item-shade:not([inert]) textarea[aria-label="Ask AI"]')
+    ?.focus()
+}
+
+function threadSubject(thread: Chat['thread'], items: Chat['items']) {
+  if (!thread.itemId) return 'Project'
+  const item = items.find((i) => i.id === thread.itemId)
+  return item?.number ? '#' + item.number : 'Item'
+}
+
+function ChatStatus({thread}: {thread: Chat['thread']}) {
+  if (thread.pending) return <Spinner size="small" aria-label="Working" />
+  if (thread.unread) return <span className="aiDot" role="img" aria-label="Unread" />
+  return null
+}
+
+function History({chat, remove}: {chat: Chat; remove: (thread: Chat['thread']) => void}) {
+  const {items, openChat} = useDesk()
+  const [query, setQuery] = useState('')
+  const search = query.trim().toLowerCase()
+  const groups = new Map<string, Chat['threads']>()
+  const start = new Date().setHours(0, 0, 0, 0)
+  for (const thread of chat.threads) {
+    const title = chatTitle(thread)
+    if (!title || ![title, threadSubject(thread, items)].join(' ').toLowerCase().includes(search)) continue
+    const date = thread.updatedAt ?? 0
+    const group = !thread.title
+      ? 'Drafts'
+      : date >= start
+        ? 'Today'
+        : date >= start - 6 * 86_400_000
+          ? 'Last 7 days'
+          : 'Older'
+    if (!groups.has(group)) groups.set(group, [])
+    groups.get(group)!.push(thread)
+  }
   return (
     <div className="aiHistory">
-      {!list.length && <div className="hint">No chats in this project yet.</div>}
-      {list.map((t) => (
-        <div className="pp-row" key={t.id}>
-          <button
-            className="choice grow"
-            aria-current={chat.thread.id === t.id}
-            onClick={() => {
-              chat.select(t.id)
-              back()
-            }}
-          >
-            {t.pending ? <Spinner size="small" /> : <CommentAiIcon />}
-            <span className="truncate">{t.title}</span>
-            {t.unread && <span className="aiDot" aria-label="Unread" />}
-          </button>
-          <IconButton
-            aria-label="Delete chat"
-            size="small"
-            icon={TrashIcon}
-            variant="invisible"
-            disabled={!!t.pending}
-            onClick={() =>
-              prompt({
-                title: 'Delete chat?',
-                label: 'Delete chat',
-                danger: true,
-                text: t.title,
-                accept: () => chat.remove(t.id),
-              })
-            }
-          />
-        </div>
+      <TextInput
+        autoFocus
+        block
+        leadingVisual={SearchIcon}
+        aria-label="Search chats"
+        placeholder="Search chats…"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      {!groups.size && (
+        <div className="hint">{search ? 'No matching chats' : 'No chats in this project yet.'}</div>
+      )}
+      {Array.from(groups, ([group, entries]) => (
+        <section key={group}>
+          <h3 className="caption">{group}</h3>
+          {entries.map((t) => (
+            <div className="pp-row" key={t.id}>
+              <button
+                className="choice grow"
+                aria-current={chat.thread.id === t.id}
+                onClick={() => {
+                  chat.select(t)
+                  openChat(t.itemId)
+                }}
+              >
+                <CommentAiIcon />
+                <span className="truncate grow">{chatTitle(t)}</span>
+                <span className="caption">{threadSubject(t, items)}</span>
+                <ChatStatus thread={t} />
+              </button>
+              <IconButton
+                aria-label="Delete chat"
+                size="small"
+                icon={TrashIcon}
+                variant="invisible"
+                onClick={() => remove(t)}
+              />
+            </div>
+          ))}
+        </section>
       ))}
     </div>
   )
 }
 
-function RecentChats({chat}: {chat: Chat}) {
-  const recent = chat.threads.slice(0, 3)
-  if (recent.length < 2) return null
-  if (!recent.includes(chat.thread)) recent[2] = chat.thread
+// The same toolbar remains reachable in a floating, expanded or minimized conversation.
+export function ChatDock({store, chat, entry}: {store: ThreadStore; chat?: Chat; entry?: ChatEntry}) {
+  const {openAI, openChat, closePanel, setModal} = useDesk()
+  const configured = !!aiSession()
+  const {threads, select, tabs} = store
+  const selectedTab = useRef<HTMLButtonElement>(null)
+  const activeId = !entry?.history ? chat?.thread.id : undefined
+  useLayoutEffect(() => {
+    selectedTab.current?.scrollIntoView({block: 'nearest', inline: 'nearest'})
+  }, [activeId, tabs.length])
+  const working = threads.some((t) => t.pending && !tabs.includes(t))
+  const unread = threads.some((t) => t.unread && !tabs.includes(t))
+  const newChat = !!chat && configured
+  const launchLabel = newChat ? 'New chat' : 'Ask AI'
+  function activate(t: Chat['thread']) {
+    if (entry && !entry.history && chat?.thread.id === t.id) return closePanel(entry.id)
+    select(t)
+    if (!entry || entry.history || entry.itemId !== t.itemId) openChat(t.itemId)
+  }
+  function launch() {
+    if (!chat) return openAI()
+    if (!configured) return setModal({type: 'aiSettings'})
+    chat.start()
+    if (entry?.history) openChat(entry.itemId)
+    else focusPrompt()
+  }
   return (
-    <div className="aiTabs" role="group" aria-label="Recent chats">
-      {recent.map((t) => (
-        <button
-          key={t.id}
-          className="choice grow"
-          aria-pressed={t.id === chat.thread.id}
-          title={t.title || 'New chat'}
-          onClick={() => chat.select(t.id)}
-        >
-          {t.pending ? <Spinner size="small" /> : t.unread && <span className="aiDot" aria-label="Unread" />}
-          <span className="truncate">{t.title || 'New chat'}</span>
-        </button>
-      ))}
+    <div className="aiDock" role="group" aria-label="AI chats">
+      {configured && tabs.length > 0 && (
+        <div className="aiTabs" role="group" aria-label="Open chats">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              className="choice"
+              ref={t.id === activeId ? selectedTab : undefined}
+              aria-pressed={t.id === activeId}
+              title={chatTitle(t)}
+              onClick={() => activate(t)}
+            >
+              <ChatStatus thread={t} />
+              <span className="truncate">{chatTitle(t)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <IconButton
+        className="aiLauncher"
+        aria-label={launchLabel}
+        description={
+          unread ? launchLabel + ' · Unread replies' : newChat ? 'Start a new chat' : 'Ask AI about this project'
+        }
+        aria-keyshortcuts={newChat ? undefined : 'Meta+J Control+J'}
+        keybindingHint={newChat ? undefined : 'Mod+J'}
+        tooltipDirection="n"
+        variant="invisible"
+        size="small"
+        icon={working ? <Spinner size="small" /> : newChat ? PlusIcon : CommentAiIcon}
+        notificationIndicator={unread ? 'icon' : undefined}
+        onClick={launch}
+      />
+      {configured && (
+        <IconButton
+          aria-label="Chat history"
+          aria-pressed={!!entry?.history}
+          icon={HistoryIcon}
+          tooltipDirection="n"
+          variant="invisible"
+          size="small"
+          onClick={() => openChat(entry?.itemId, {history: !entry?.history})}
+        />
+      )}
     </div>
   )
 }
 
-export function Assistant() {
-  const {aiOpen, setAIOpen, openAI, modal, setModal, page, drawer, view, selected, items, picker} = useDesk()
+export function ChatPanel({entry, store}: {entry: ChatEntry; store: ThreadStore}) {
+  const {panels, closePanel, openChat, modal, setModal, prompt} = useDesk()
+  const active = entry === panels.at(-1)
+  const minimize = () => closePanel(entry.id)
   const config = aiSession()
-  const available = page === 'project' && !drawer && !picker
-  const open = available && aiOpen
-  const [history, setHistory] = useState(false)
-  const [expanded, setExpanded] = useState(false)
-  const chat = useThreads(open)
-  const {context, thread, update, start, canManage, loading, stale} = chat
-  const busy = chat.threads.some((t) => t.pending)
-  const unread = chat.threads.some((t) => t.unread)
-  const launcher = useRef<HTMLButtonElement>(null)
-  const close = () => setModal(undefined)
-  function minimize() {
-    setAIOpen(false)
-    launcher.current?.focus()
+  const history = !!(config && entry.history)
+  const chat = useThreads(store, entry, active && !history)
+  const {thread, update, start, canAsk, loading, stale, readOnly} = chat
+  const back = () => openChat(entry.itemId)
+  const [quoteError, setQuoteError] = useState('')
+  useLayoutEffect(() => setQuoteError(''), [active, thread.id, thread.question])
+  useLayoutEffect(() => {
+    if (!active || !entry.quote || loading) return
+    try {
+      if (readOnly || !canAsk) throw Error('Open a writable chat to quote this selection.')
+      if (thread.pending) throw Error('Wait for the current reply before adding a selection.')
+      update({question: quoteDraft(thread.question ?? '', entry.quote)})
+    } catch (error) {
+      setQuoteError(message(error))
+    }
+    focusPrompt()
+    openChat(entry.itemId)
+  }, [active, entry.quote, loading])
+  const hasDraft = !!thread.question?.trim()
+  const hasTab = !!config && (!!thread.title || hasDraft)
+  useLayoutEffect(() => {
+    if (active && !history) store.showTab(thread.id, hasTab)
+  }, [thread.id, active, history, hasTab])
+  const title = !config ? 'Project skills' : history ? 'Chat history' : thread.title || 'New chat'
+  function remove(t: Chat['thread']) {
+    prompt({
+      title: 'Delete chat?',
+      label: 'Delete chat',
+      danger: true,
+      text:
+        '“' +
+        chatTitle(t) +
+        '” will be deleted from this device. ' +
+        (t.pending ? 'This stops the current reply. ' : '') +
+        'This can’t be undone.',
+      accept: () => chat.remove(t.id),
+    })
   }
-  function newChat() {
-    start()
-    setHistory(false)
-  }
-  useEffect(() => {
-    if (open && thread.unread && !history) update({unread: false})
-  }, [open, thread.unread, history])
-  const canAsk = context && (context.count > 0 || canManage)
-  const scopeSize = selected.length || items.length
   return (
     <>
-      {available && (
-        <button
-          type="button"
-          className="aiLauncher"
-          ref={launcher}
-          aria-label={open ? 'Minimize chat' : 'Ask AI'}
-          title={open ? 'Minimize chat (⌘ J)' : 'Ask AI (⌘ J)'}
-          aria-expanded={open}
-          onClick={open ? minimize : openAI}
-        >
-          {open ? (
-            <ChevronDownIcon size={20} />
-          ) : busy ? (
-            <Spinner size="small" />
-          ) : (
-            <CommentAiIcon size={20} />
-          )}
-          {!open && unread && <span className="aiDot" aria-label="Unread" />}
-        </button>
-      )}
-      {open && context && (
-        <section
-          className="floating aiPanel"
-          data-expanded={expanded}
-          role="dialog"
-          aria-label="Ask AI"
-          aria-modal="false"
-          onKeyDown={(e) => {
-            if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
-            e.preventDefault()
-            if (history) setHistory(false)
-            else minimize()
-          }}
-        >
-          <header className="popupHead">
-            {history && (
-              <IconButton
-                aria-label="Back to chat"
-                icon={ArrowLeftIcon}
-                size="small"
-                variant="invisible"
-                onClick={() => setHistory(false)}
-              />
-            )}
-            <strong className="grow truncate">
-              {!config ? 'Project skills' : history ? 'Chat history' : 'Ask AI'}
+      <Sidebar
+        entry={entry}
+        label="Ask AI"
+        escape={minimize}
+        close={() => {
+          if (!history) store.showTab(thread.id, false)
+          minimize()
+        }}
+        backToChat={history ? back : undefined}
+        header={
+          <>
+            <strong className="grow panel-title">
+              <span className="truncate" title={title}>
+                {title}
+              </span>
             </strong>
-            {config && !history && (
-              <IconButton
-                aria-label="Chat history"
-                icon={HistoryIcon}
-                size="small"
-                variant="invisible"
-                onClick={() => setHistory(true)}
-              />
-            )}
-            {config && (
-              <IconButton
-                aria-label="New chat"
-                icon={PlusIcon}
-                size="small"
-                variant="invisible"
-                onClick={newChat}
-              />
-            )}
-            <IconButton
-              aria-label={expanded ? 'Restore chat size' : 'Expand chat'}
-              size="small"
-              variant="invisible"
-              icon={expanded ? ScreenNormalIcon : ScreenFullIcon}
-              onClick={() => setExpanded(!expanded)}
+            <Menu
+              label="Chat options"
+              items={[
+                !!thread.itemId && {
+                  label: 'Project chat',
+                  icon: <ProjectIcon />,
+                  run: () => openChat(undefined, {newLayer: true}),
+                },
+                {label: 'AI settings', icon: <GearIcon />, run: () => setModal({type: 'aiSettings'})},
+                !history &&
+                  hasTab && {
+                    label: 'Delete chat',
+                    icon: <TrashIcon />,
+                    danger: true,
+                    run: () => remove(thread),
+                  },
+              ]}
             />
-            <IconButton
-              aria-label="AI settings"
-              icon={GearIcon}
-              size="small"
-              variant="invisible"
-              onClick={() => setModal({type: 'aiSettings'})}
-            />
-          </header>
-          {config && !history && <RecentChats chat={chat} />}
-          {!config ? (
-            <>
-              <div className="hint">Run on this device or open AI settings to connect a model.</div>
-              <AIComposer chat={chat} />
-            </>
-          ) : history ? (
-            <History chat={chat} back={() => setHistory(false)} />
-          ) : loading ? (
-            <Busy text="Opening chat…" />
-          ) : (
-            <>
-              {!stale && (
-                <details className="aiContext" key={'context-' + thread.id}>
-                  <summary className="caption truncate" title="Preview project data">
-                    {view.name} ·{' '}
-                    {context.count < scopeSize ? `${context.count} of ${scopeSize}` : context.count}{' '}
-                    {selected.length ? 'selected ' : ''}
-                    {scopeSize === 1 ? 'item' : 'items'}
-                    {context.total < scopeSize && ' · ' + (scopeSize - context.total) + ' hidden'}
-                    {context.count < context.total && ' · partial snapshot'}
-                    {chat.selectedItem?.number && ' · #' + chat.selectedItem.number}
-                  </summary>
-                  <p className="caption promptCopy">
-                    Shared with {new URL(config.baseURL).host} when you ask.
-                  </p>
-                  <textarea
-                    className="input"
-                    rows={5}
-                    readOnly
-                    aria-label="Project data"
-                    value={context.text}
-                  />
-                </details>
-              )}
-              <Transcript chat={chat} key={thread.id} />
-              {stale && !thread.pending ? (
-                <div className="aiChanged">
-                  <span className="caption">This chat used different project data or settings.</span>
-                  <Button size="small" onClick={newChat}>
-                    Use current items
+          </>
+        }
+      >
+        {history ? (
+          <History chat={chat} remove={remove} />
+        ) : loading ? (
+          <Busy text="Opening chat…" />
+        ) : (
+          <>
+            {config && <Transcript chat={chat} key={thread.id} />}
+            <Failure text={quoteError} close={() => setQuoteError('')} />
+            {config && readOnly && !thread.pending ? (
+              <div className="aiChanged">
+                <span className="caption" role="status">
+                  {thread.itemId && !chat.subject
+                    ? 'This item is no longer in the current view.'
+                    : 'This chat uses different AI settings or permissions. Restore them or start a new chat.'}
+                </span>
+                {hasDraft && (
+                  <label className="aiUnsent">
+                    <span className="caption">Unsent question</span>
+                    <textarea rows={2} value={thread.question} readOnly />
+                  </label>
+                )}
+                {canAsk && (
+                  <Button size="small" onClick={hasDraft ? chat.continueDraft : start}>
+                    {hasDraft ? 'Use draft in new chat' : 'Start new chat'}
                   </Button>
-                </div>
-              ) : (
-                <>
-                  {!canAsk && !thread.pending && (
-                    <div className="hint">No items to share. Adjust the filter or selection.</div>
-                  )}
-                  <AIComposer
-                    key={'input-' + thread.id}
-                    chat={chat}
-                    model={canAsk || thread.pending ? (listedModel(config)?.name ?? config.model) : undefined}
-                  />
-                </>
-              )}
-            </>
-          )}
-        </section>
-      )}
-      {modal?.type === 'aiSettings' && (
-        <AISettingsDialog close={close} reset={chat.reset} setup={!!modal.ask} busy={busy} />
-      )}
-      {modal?.type === 'aiReview' && thread.review && (
+                )}
+              </div>
+            ) : (
+              <AIComposer
+                key={'input-' + thread.id}
+                chat={chat}
+                model={
+                  config && (canAsk || thread.pending)
+                    ? (listedModel(config)?.name ?? config.model)
+                    : undefined
+                }
+              />
+            )}
+          </>
+        )}
+        {active && <ChatDock store={store} chat={chat} entry={entry} />}
+        {active && (
+          <IssuePeek
+            key={thread.id}
+            allowQuote={!history && !loading && !readOnly && !thread.pending && canAsk}
+          />
+        )}
+      </Sidebar>
+      {active && modal?.type === 'aiReview' && thread.review && (
         <AIReviewDialog
-          close={close}
+          close={() => setModal(undefined)}
           stale={!!stale}
           plan={thread.review}
-          done={(error) => {
-            update({error, review: undefined})
-            if (!error) {
-              newChat()
-              setAIOpen(false)
-            }
-          }}
+          done={(error) => update({error, review: undefined})}
         />
       )}
     </>
