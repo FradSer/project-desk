@@ -908,6 +908,44 @@ test('an item chat follows visibility without carrying edit tools into a hidden 
   }
 })
 
+test('a v0.3 collapsed sub-issue keeps its original no-edit scope across upgrades', async () => {
+  spyOn(project, 'remember').mockImplementation(() => {})
+  const config = {...settings, keepChat: true}
+  await configureAI(config, 'fixture-key')
+  const db = 'collapsed-' + crypto.randomUUID()
+  const {signal} = new AbortController()
+  const send = spyOn(globalThis, 'fetch').mockRejectedValue(Error('Unexpected request'))
+  for (let i = 0; i < 2; i++)
+    send.mockResolvedValueOnce(stream({index: 0, delta: {content: 'Check #122.'}, finish_reason: 'stop'}))
+  const subject = {...projectChat, itemId: 'child'}
+  const old = {
+    ...overview,
+    itemIds: ['child'],
+    selected: 'child',
+    text: '{"layout":"TABLE_LAYOUT","total":1}\n{"row":1,"number":122}',
+  }
+  let chat = await openChat(config, old.text, db, false, subject)
+  try {
+    await chat.ask(question, () => {}, signal, undefined, old)
+    await chat.close()
+    chat = await openChat(config, old.text, db, true, subject)
+    expect(chat.readOnly).toBeFalse()
+    expect(chat.canManage).toBeFalse()
+    await chat.ask('And after expanding?', () => {}, signal, undefined, {...old, offscreen: false})
+    expect(JSON.parse(String(send.mock.calls[1][1]?.body)).tools).toBeUndefined()
+    await chat.close()
+    chat = await openChat(config, old.text, db, true, subject)
+    expect(chat.readOnly).toBeFalse()
+    expect(chat.history).toHaveLength(4)
+    await chat.close()
+    chat = await openChat(config, old.text, db, true, {...subject, base: 'other'})
+    expect(chat.readOnly).toBeTrue()
+  } finally {
+    await chat.close()
+    indexedDB.deleteDatabase(db)
+  }
+})
+
 test('retry on a new view reuses the unanswered question and saves the new source', async () => {
   spyOn(project, 'remember').mockImplementation(() => {})
   const send = spyOn(globalThis, 'fetch')

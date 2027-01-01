@@ -25,6 +25,7 @@ type Thread = Summary & {
   review?: ReturnType<typeof planChanges>
   scope?: string
   readOnly?: boolean
+  canManage?: boolean
 }
 const prefix = 'desk:ai:chats:'
 const empty = (itemId?: string): Thread => ({id: localId(), title: '', itemId})
@@ -320,7 +321,7 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
   const includeDescription = !!body && (thread.description ?? sharedDescription(lastSource)) === body
   const projectAccess = !!config?.tools && p.canUpdate
   const offscreen = !!itemId && !visibleItems.some((i) => i.id === itemId)
-  const canManage = projectAccess && !offscreen
+  const canManage = projectAccess && !offscreen && thread.canManage !== false
   const canSearch = !!config?.tools && !itemId && selection.length === 0
   const projectWide = canSearch && !thread.viewOnly
   const context = useMemo(() => {
@@ -344,7 +345,7 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
     viewName: view.name,
     selected: selected.length === 1 ? selected[0] : undefined,
     ...(projectWide && {projectWide: true}),
-    ...(offscreen && {offscreen: true}),
+    ...(itemId && {offscreen}),
   }
   // Project proposals are bound to retrieved IDs. Focused proposals also
   // require the exact view and selection that were shared.
@@ -392,7 +393,12 @@ export function useThreads(store: ThreadStore, entry: ChatEntry, active: boolean
         if (disposed) return
         if (chat.readOnly) await release(id)
         if (disposed) return
-        update({lines: [...chat.history], readOnly: chat.readOnly, scope: session.scope})
+        update({
+          lines: [...chat.history],
+          readOnly: chat.readOnly,
+          canManage: chat.canManage,
+          scope: session.scope,
+        })
       })
       .catch(() => {
         if (disposed) return

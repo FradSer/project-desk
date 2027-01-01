@@ -79,6 +79,7 @@ function withActivity(line: ChatLine, activity?: string[]): ChatLine {
 export type AIChat = {
   history: ChatLine[]
   readOnly: boolean
+  canManage: boolean
   ask: (
     question: string,
     partial: (text: string) => void,
@@ -145,7 +146,7 @@ function currentMessages(messages: readonly Message[], snapshot: string, project
 // Keep the original viewer, endpoint, model and permission checks on upgrade.
 function legacySource(
   data: unknown,
-  identity: unknown[],
+  scope: string,
   subject: Subject,
   message: Extract<Message, {role: 'user'}>,
 ): ChatSource | undefined {
@@ -163,11 +164,29 @@ function legacySource(
       return
     if (subject.itemId && (itemIds.length !== 1 || itemIds[0] !== subject.itemId)) return
     saved[3] = subject
-    if (JSON.stringify(saved) !== JSON.stringify(identity)) return
+    if (JSON.stringify(saved) !== scope) return
     const text = message.content[0].text
     return {text, viewId, viewName: JSON.parse(text.split('\n', 1)[0]).view, itemIds}
   } catch {
     return
+  }
+}
+
+// v0.3 allowed a focused chat on a folded child but recorded it without edit
+// permission. A table item with no row position was hidden under its parent.
+function collapsedItem(source: ChatSource, id: string) {
+  if (
+    source.offscreen !== undefined ||
+    source.selected !== id ||
+    source.itemIds.length !== 1 ||
+    source.itemIds[0] !== id
+  )
+    return false
+  try {
+    const [header, item] = source.text.split('\n')
+    return JSON.parse(header).layout === 'TABLE_LAYOUT' && JSON.parse(item).tableRows === undefined
+  } catch {
+    return false
   }
 }
 
@@ -362,9 +381,9 @@ export async function openChat(
     const root = await harness.root(ctx)
     const {entries} = await root.context(ctx)
     // Scope metadata stays in Pi's local entry, outside the provider messages.
-    const identity = [baseURL, model, canManage, selection]
-    if (provider !== 'project-desk') identity.push(provider)
-    const scope = JSON.stringify(identity)
+    const identity = (edit: boolean) =>
+      JSON.stringify([baseURL, model, edit, selection, ...(provider === 'project-desk' ? [] : [provider])])
+    let scope = identity(canManage)
     // Opening a saved conversation must never restart an interrupted request.
     let readOnly = keepChat && (await harness.inspect(ctx)).submissions.length > 0
     const history: ChatLine[] = []
@@ -376,6 +395,19 @@ export async function openChat(
         activity = []
         const meta = entry.data as {scope: string; source: ChatSource} | string | null
         if (meta && typeof meta === 'object') {
+          if (
+            !history.length &&
+            !source &&
+            canManage &&
+            typeof selection !== 'string' &&
+            selection.itemId &&
+            meta.scope === identity(false) &&
+            collapsedItem(meta.source, selection.itemId)
+          ) {
+            // Retain the narrower scope even after the parent is expanded.
+            canManage = false
+            scope = meta.scope
+          }
           if (meta.scope !== scope) readOnly = true
           source = meta.source
           if (entry.kind === 'desk.view' && history.at(-1)?.role === 'user') history.at(-1)!.source = source
@@ -390,7 +422,7 @@ export async function openChat(
             )
               readOnly = true
           } else {
-            source = legacySource(meta, identity, selection, message)
+            source = legacySource(meta, scope, selection, message)
             if (!source) readOnly = true
           }
         }
@@ -553,6 +585,7 @@ export async function openChat(
     return {
       history,
       readOnly,
+      canManage,
       ask(...args) {
         if (pending) return Promise.reject(Error('Wait for the current answer to finish.'))
         pending = ask(...args).finally(() => {
